@@ -1,0 +1,18 @@
+{
+  "name": "campus360",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Campus360 — Smart Campus Platform (Core MVP)",
+  "scripts": {
+    "install:all": "npm install --prefix backend && npm install --prefix frontend",
+    "dev:backend": "npm run dev --prefix backend",
+    "dev:frontend": "npm run dev --prefix frontend",
+    "build:backend": "npm run build --prefix backend",
+    "build:frontend": "npm run build --prefix frontend",
+    "build": "npm run build:backend && npm run build:frontend",
+    "db:validate": "npm run prisma:validate --prefix backend",
+    "db:generate": "npm run prisma:generate --prefix backend",
+    "db:migrate": "npm run prisma:migrate --prefix backend",
+    "db:seed": "npm run prisma:seed --prefix backend"
+  }
+}

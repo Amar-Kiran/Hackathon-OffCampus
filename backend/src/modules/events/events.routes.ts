@@ -1,0 +1,206 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { getDataMode, prisma } from '../../config/prisma';
+import { demoStore } from '../../data/demoStore';
+import { asyncHandler } from '../../middleware/errorHandler';
+import { validateBody } from '../../middleware/validate';
+import { sendSuccess } from '../../utils/apiResponse';
+import { AppError, ConflictError, NotFoundError } from '../../utils/errors';
+
+const router = Router();
+
+const eventSchema = z.object({
+  title: z.string().min(3).max(160),
+  description: z.string().min(10).max(2000),
+  posterUrl: z.string().max(500).optional().nullable(),
+  eventDate: z.string().min(1),
+  startTime: z.string().min(1),
+  endTime: z.string().min(1),
+  venue: z.string().min(2).max(200),
+  organizer: z.string().min(2).max(160),
+  category: z.string().max(60).optional(),
+  registrationInfo: z.string().max(500).optional().nullable(),
+  registrationDeadline: z.string().optional().nullable(),
+  maxParticipants: z.coerce.number().int().positive().optional().nullable(),
+  status: z.enum(['DRAFT', 'PUBLISHED', 'CANCELLED', 'COMPLETED']).optional(),
+});
+
+const registerSchema = z.object({
+  userId: z.string().min(1),
+});
+
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const userId = String(req.query.userId || '').trim();
+    const status = String(req.query.status || '').trim();
+
+    if (getDataMode() === 'demo-fallback') {
+      let events = [...demoStore.events];
+      if (status) events = events.filter((e) => e.status === status);
+      const data = events
+        .sort((a, b) => new Date(a.eventDate).getTime() - new Date(b.eventDate).getTime())
+        .map((e) => {
+          const regs = demoStore.eventRegistrations.filter((r) => r.eventId === e.id && r.status === 'REGISTERED');
+          return {
+            ...e,
+            registrationCount: regs.length,
+            isRegistered: userId ? regs.some((r) => r.userId === userId) : false,
+          };
+        });
+      return sendSuccess(res, data);
+    }
+
+    const events = await prisma.event.findMany({
+      where: { ...(status ? { status: status as any } : {}) },
+      include: { registrations: { where: { status: 'REGISTERED' } } },
+      orderBy: { eventDate: 'asc' },
+    });
+    return sendSuccess(
+      res,
+      events.map((e) => ({
+        ...e,
+        registrationCount: e.registrations.length,
+        isRegistered: userId ? e.registrations.some((r) => r.userId === userId) : false,
+      }))
+    );
+  })
+);
+
+router.post(
+  '/',
+  validateBody(eventSchema),
+  asyncHandler(async (req, res) => {
+    const payload = req.body;
+    if (getDataMode() === 'demo-fallback') {
+      const event = {
+        id: demoStore.makeId('evt'),
+        ...payload,
+        category: payload.category || 'Campus',
+        status: payload.status || 'PUBLISHED',
+        posterUrl: payload.posterUrl || null,
+        registrationDeadline: payload.registrationDeadline || null,
+        maxParticipants: payload.maxParticipants || null,
+      };
+      demoStore.events.unshift(event);
+      return sendSuccess(res, { ...event, registrationCount: 0, isRegistered: false }, { statusCode: 201, message: 'Event published.' });
+    }
+    const event = await prisma.event.create({
+      data: {
+        ...payload,
+        eventDate: new Date(payload.eventDate),
+        registrationDeadline: payload.registrationDeadline ? new Date(payload.registrationDeadline) : null,
+      },
+    });
+    return sendSuccess(res, { ...event, registrationCount: 0, isRegistered: false }, { statusCode: 201, message: 'Event published.' });
+  })
+);
+
+router.put(
+  '/:id',
+  validateBody(eventSchema.partial()),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const e = demoStore.events.find((x) => x.id === id);
+      if (!e) throw new NotFoundError('Event not found.');
+      Object.assign(e, req.body);
+      return sendSuccess(res, e, { message: 'Event updated.' });
+    }
+    const data = { ...req.body } as any;
+    if (data.eventDate) data.eventDate = new Date(data.eventDate);
+    if (data.registrationDeadline) data.registrationDeadline = new Date(data.registrationDeadline);
+    const updated = await prisma.event.update({ where: { id }, data });
+    return sendSuccess(res, updated, { message: 'Event updated.' });
+  })
+);
+
+router.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      demoStore.events = demoStore.events.filter((e) => e.id !== id);
+      return sendSuccess(res, { id }, { message: 'Event deleted.' });
+    }
+    await prisma.event.delete({ where: { id } });
+    return sendSuccess(res, { id }, { message: 'Event deleted.' });
+  })
+);
+
+router.post(
+  '/:id/register',
+  validateBody(registerSchema),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { userId } = req.body;
+
+    if (getDataMode() === 'demo-fallback') {
+      const event = demoStore.events.find((e) => e.id === id);
+      if (!event) throw new NotFoundError('Event not found.');
+      if (event.status !== 'PUBLISHED') throw new AppError('Registrations are closed for this event.', 400);
+      if (event.registrationDeadline && Date.now() > new Date(event.registrationDeadline).getTime()) {
+        throw new AppError('The registration deadline for this event has passed.', 400);
+      }
+      const existing = demoStore.eventRegistrations.find(
+        (r) => r.eventId === id && r.userId === userId && r.status === 'REGISTERED'
+      );
+      if (existing) throw new ConflictError('You are already registered for this event.');
+
+      const regCount = demoStore.eventRegistrations.filter((r) => r.eventId === id && r.status === 'REGISTERED').length;
+      if (event.maxParticipants && regCount >= event.maxParticipants) {
+        throw new AppError('This event has reached maximum capacity.', 400);
+      }
+
+      const reg = {
+        id: demoStore.makeId('ereg'),
+        eventId: id,
+        userId,
+        status: 'REGISTERED' as const,
+        registeredAt: new Date().toISOString(),
+      };
+      demoStore.eventRegistrations.push(reg);
+      return sendSuccess(res, reg, { statusCode: 201, message: `Registered for ${event.title}!` });
+    }
+
+    const event = await prisma.event.findUnique({
+      where: { id },
+      include: { registrations: { where: { status: 'REGISTERED' } } },
+    });
+    if (!event) throw new NotFoundError('Event not found.');
+    if (event.status !== 'PUBLISHED') throw new AppError('Registrations are closed for this event.', 400);
+    if (event.registrationDeadline && Date.now() > event.registrationDeadline.getTime()) {
+      throw new AppError('The registration deadline for this event has passed.', 400);
+    }
+    if (event.maxParticipants && event.registrations.length >= event.maxParticipants) {
+      throw new AppError('This event has reached maximum capacity.', 400);
+    }
+    const existing = event.registrations.find((r) => r.userId === userId);
+    if (existing) throw new ConflictError('You are already registered for this event.');
+
+    const reg = await prisma.eventRegistration.create({
+      data: { eventId: id, userId, status: 'REGISTERED' },
+    });
+    return sendSuccess(res, reg, { statusCode: 201, message: `Registered for ${event.title}!` });
+  })
+);
+
+router.delete(
+  '/:id/register',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const userId = String(req.query.userId || req.body?.userId || '').trim();
+    if (!userId) throw new AppError('userId is required.', 400);
+
+    if (getDataMode() === 'demo-fallback') {
+      demoStore.eventRegistrations = demoStore.eventRegistrations.filter(
+        (r) => !(r.eventId === id && r.userId === userId)
+      );
+      return sendSuccess(res, { eventId: id, userId }, { message: 'Registration cancelled.' });
+    }
+    await prisma.eventRegistration.deleteMany({ where: { eventId: id, userId } });
+    return sendSuccess(res, { eventId: id, userId }, { message: 'Registration cancelled.' });
+  })
+);
+
+export default router;

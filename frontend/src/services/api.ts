@@ -1,0 +1,78 @@
+import axios from 'axios';
+
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL?.toString().trim() || 'http://localhost:5000/api';
+
+export const api = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 15000,
+  withCredentials: true, // Send HTTP-only session cookie automatically
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+// Register a handler for 401 responses so expired sessions cleanly redirect to /login
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
+}
+
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    const url = String(err?.config?.url || '');
+    if (
+      axios.isAxiosError(err) &&
+      err.response?.status === 401 &&
+      !url.includes('/auth/login') &&
+      !url.includes('/auth/me')
+    ) {
+      unauthorizedHandler?.();
+    }
+    return Promise.reject(err);
+  }
+);
+
+export function setDemoApiHeaders(role?: string | null, userId?: string | null) {
+  if (role) {
+    api.defaults.headers.common['x-demo-role'] = role;
+  } else {
+    delete api.defaults.headers.common['x-demo-role'];
+  }
+  if (userId) {
+    api.defaults.headers.common['x-demo-user-id'] = userId;
+  } else {
+    delete api.defaults.headers.common['x-demo-user-id'];
+  }
+}
+
+export function extractErrorMessage(err: unknown, fallback = 'Something went wrong.'): string {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as { error?: string; message?: string; details?: Array<{ message: string }> } | undefined;
+    if (data?.details?.length) {
+      return data.details.map((d) => d.message).join(' ');
+    }
+    if (data?.error) return data.error;
+    if (data?.message) return data.message;
+    if (err.message) return err.message;
+  }
+  if (err instanceof Error) return err.message;
+  return fallback;
+}
+
+export async function uploadCampusFile(file: File, folder = 'general') {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('folder', folder);
+  const res = await api.post('/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return res.data.data as {
+    fileName: string;
+    fileUrl: string;
+    mimeType: string;
+    sizeBytes: number;
+    storage: string;
+  };
+}

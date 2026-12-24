@@ -1,0 +1,49 @@
+@import 'leaflet/dist/leaflet.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900;
+  }
+}
+
+/* Restrained scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-slate-300 rounded-full;
+}
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-slate-400;
+}
+
+/* Ensure Leaflet map stays below modals & drawers */
+.leaflet-container {
+  z-index: 1;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+/* Ensure html5-qrcode video fits nicely inside scanner box */
+#campus360-qr-reader video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  border-radius: 0.75rem;
+}
+#campus360-qr-reader img[alt='Info icon'],
+#campus360-qr-reader__dashboard_section_swaplink {
+  display: none !important;
+}
