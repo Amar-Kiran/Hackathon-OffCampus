@@ -32,7 +32,11 @@ const makePinIcon = (color = '#0f2557', selected = false) =>
     iconAnchor: selected ? [13, 13] : [9, 9],
   });
 
-const MAIN_GATE: [number, number] = [12.9715, 77.5940];
+// IIIT RGUKT RK Valley, Idupulapaya, Vempalli, Andhra Pradesh 516330
+// Source: https://maps.app.goo.gl/V7mefmVQopkQNqtx7 (OpenStreetMap Node 11459879741)
+const CAMPUS_CENTER: [number, number] = [14.33571, 78.53841];
+const MAIN_GATE: [number, number] = [14.33489, 78.53542];
+const GOOGLE_MAPS_LINK = 'https://maps.app.goo.gl/V7mefmVQopkQNqtx7';
 
 function MapRecenter({ center }: { center: [number, number] }) {
   const map = useMap();
@@ -42,9 +46,15 @@ function MapRecenter({ center }: { center: [number, number] }) {
   return null;
 }
 
-const TILE_URL =
+const STREET_TILE_URL =
   import.meta.env.VITE_MAP_TILE_URL?.toString().trim() ||
   'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+
+// Free high-resolution satellite imagery (Esri World Imagery, no API key required)
+const SATELLITE_TILE_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const SATELLITE_LABELS_URL =
+  'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
 
 export function CampusServicesPage({
   canManage = false,
@@ -58,6 +68,7 @@ export function CampusServicesPage({
   const { notify } = useToast();
 
   const [tab, setTab] = useState<'map' | 'services' | 'directory' | 'lostfound' | 'emergency'>(initialTab);
+  const [mapStyle, setMapStyle] = useState<'satellite' | 'street'>('satellite');
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -89,9 +100,9 @@ export function CampusServicesPage({
     floor: '',
     description: '',
     landmarks: '',
-    latitude: 12.9718,
-    longitude: 77.5949,
-    routeHint: 'From Main Gate → Follow central walkway.',
+    latitude: 14.33571,
+    longitude: 78.53841,
+    routeHint: 'From Main Gate → Follow central campus road.',
   });
 
   const [dirForm, setDirForm] = useState({
@@ -196,7 +207,7 @@ export function CampusServicesPage({
 
   const mapCenter: [number, number] = selectedLoc
     ? [selectedLoc.latitude, selectedLoc.longitude]
-    : [12.9716, 77.5946];
+    : CAMPUS_CENTER;
 
   const locateOnMap = (name: string) => {
     setTab('map');
@@ -313,15 +324,71 @@ export function CampusServicesPage({
             {/* Leaflet Map + Selected Details */}
             <div className="space-y-4 lg:col-span-2">
               <Card className="overflow-hidden">
-                <div className="h-[370px] w-full">
-                  <MapContainer center={mapCenter} zoom={17} style={{ height: '100%', width: '100%' }}>
-                    <TileLayer
-                      attribution='&copy; OpenStreetMap contributors'
-                      url={TILE_URL}
-                    />
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-white px-4 py-2.5">
+                  <div className="text-xs font-semibold text-slate-700">
+                    IIIT RGUKT RK Valley · Idupulapaya, AP 516330
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMapStyle('satellite')}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                        mapStyle === 'satellite'
+                          ? 'bg-navy-900 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      Satellite
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMapStyle('street')}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                        mapStyle === 'street'
+                          ? 'bg-navy-900 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      Street
+                    </button>
+                    <a
+                      href={GOOGLE_MAPS_LINK}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="ml-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-50"
+                    >
+                      Open Google Maps ↗
+                    </a>
+                  </div>
+                </div>
+                <div className="h-[400px] w-full">
+                  <MapContainer center={mapCenter} zoom={17} maxZoom={19} style={{ height: '100%', width: '100%' }}>
+                    {mapStyle === 'satellite' ? (
+                      <>
+                        <TileLayer
+                          key="esri-sat"
+                          attribution="Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics"
+                          url={SATELLITE_TILE_URL}
+                          maxZoom={19}
+                        />
+                        <TileLayer
+                          key="esri-labels"
+                          url={SATELLITE_LABELS_URL}
+                          maxZoom={19}
+                          opacity={0.85}
+                        />
+                      </>
+                    ) : (
+                      <TileLayer
+                        key="osm-street"
+                        attribution="&copy; OpenStreetMap contributors"
+                        url={STREET_TILE_URL}
+                        maxZoom={19}
+                      />
+                    )}
                     <MapRecenter center={mapCenter} />
-                    <Marker position={MAIN_GATE} icon={makePinIcon('#059669', false)}>
-                      <Popup><strong>Main Gate Entrance</strong><br />Route starting point</Popup>
+                    <Marker position={MAIN_GATE} icon={makePinIcon('#10b981', false)}>
+                      <Popup><strong>IIIT RK Valley — Main Gate</strong><br />Route starting point</Popup>
                     </Marker>
                     {locations.map((loc: any) => {
                       const isSel = selectedLoc?.id === loc.id;
@@ -329,7 +396,7 @@ export function CampusServicesPage({
                         <Marker
                           key={loc.id}
                           position={[loc.latitude, loc.longitude]}
-                          icon={makePinIcon(isSel ? '#e11d48' : '#0f2557', isSel)}
+                          icon={makePinIcon(isSel ? '#f43f5e' : '#38bdf8', isSel)}
                           eventHandlers={{ click: () => setSelectedLocId(loc.id) }}
                         >
                           <Popup>
@@ -343,13 +410,13 @@ export function CampusServicesPage({
                     {selectedLoc && (
                       <Polyline
                         positions={[MAIN_GATE, [selectedLoc.latitude, selectedLoc.longitude]]}
-                        pathOptions={{ color: '#254ee5', weight: 3, dashArray: '6 8' }}
+                        pathOptions={{ color: '#38bdf8', weight: 3.5, dashArray: '6 8' }}
                       />
                     )}
                   </MapContainer>
                 </div>
                 <div className="border-t border-slate-100 bg-slate-50 px-4 py-2 text-[11px] text-slate-500">
-                  Demo campus coordinates displayed on OpenStreetMap. Dashed blue line shows a basic suggested route from Main Gate.
+                  Satellite imagery centered on <strong>IIIT RGUKT RK Valley (14.33571°N, 78.53841°E)</strong>. Individual building pins are approximate and can be fine-tuned by Admin.
                 </div>
               </Card>
 
