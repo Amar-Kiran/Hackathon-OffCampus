@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDataMode, prisma } from '../../config/prisma';
 import { demoStore } from '../../data/demoStore';
+import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { generateCode, sendSuccess } from '../../utils/apiResponse';
@@ -13,6 +14,7 @@ import {
   hashToken,
   renderQrDataUrl,
 } from '../../utils/qr';
+import { createNotificationsForUsers } from '../notifications/notifications.service';
 
 const router = Router();
 
@@ -118,6 +120,7 @@ router.get(
 // Start a new attendance session
 router.post(
   '/sessions',
+  requireRoles('TEACHER', 'ADMIN'),
   validateBody(createSessionSchema),
   asyncHandler(async (req, res) => {
     const { teacherProfileId, subjectId, sectionId, lectureTopic } = req.body;
@@ -292,6 +295,7 @@ router.get(
 // Close session
 router.post(
   '/sessions/:id/close',
+  requireRoles('TEACHER', 'ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const now = new Date();
@@ -313,6 +317,7 @@ router.post(
 // Generate 60-second classroom QR token
 router.post(
   '/qr/generate',
+  requireRoles('TEACHER', 'ADMIN'),
   validateBody(generateQrSchema),
   asyncHandler(async (req, res) => {
     const { sessionId, teacherProfileId } = req.body;
@@ -389,6 +394,7 @@ router.post(
 // Verify classroom QR token (server-time expiry + enrollment + duplicate prevention)
 router.post(
   '/qr/verify',
+  requireRoles('STUDENT'),
   validateBody(verifyQrSchema),
   asyncHandler(async (req, res) => {
     let rawToken = String(req.body.token).trim();
@@ -503,6 +509,7 @@ router.post(
 // Generate faculty-assisted individual QR (student-bound, single-use, 60 seconds)
 router.post(
   '/individual-qr/generate',
+  requireRoles('TEACHER', 'ADMIN'),
   validateBody(generateIndividualQrSchema),
   asyncHandler(async (req, res) => {
     const { sessionId, studentProfileId, teacherProfileId } = req.body;
@@ -622,6 +629,7 @@ router.post(
 // Verify faculty-assisted individual QR token (student-bound, single-use, 60s)
 router.post(
   '/individual-qr/verify',
+  requireRoles('STUDENT'),
   validateBody(verifyQrSchema),
   asyncHandler(async (req, res) => {
     let rawToken = String(req.body.token).trim();
@@ -744,6 +752,7 @@ router.post(
 // Faculty attendance correction with mandatory reason + audit trail
 router.post(
   '/records/correct',
+  requireRoles('TEACHER', 'ADMIN'),
   validateBody(correctAttendanceSchema),
   asyncHandler(async (req, res) => {
     const { sessionId, studentProfileId, status, reason, actorUserId } = req.body;
@@ -787,13 +796,24 @@ router.post(
       };
       demoStore.attendanceAudits.unshift(audit);
 
+      const studentProfile = demoStore.studentProfiles.find((s) => s.id === studentProfileId);
+      const subject = demoStore.subjects.find((s) => s.id === ses.subjectId);
+      if (studentProfile?.userId) {
+        await createNotificationsForUsers([studentProfile.userId], {
+          title: 'Attendance Updated',
+          message: `Your attendance for ${subject?.name || ses.sessionCode} was marked ${status}. Reason: ${reason}`,
+          category: 'ATTENDANCE',
+          linkPath: '/student/attendance',
+        });
+      }
+
       return sendSuccess(res, { record, audit }, { message: 'Attendance corrected and audit trail recorded.' });
     }
 
     const result = await prisma.$transaction(async (tx) => {
       const ses = await tx.attendanceSession.findUnique({
         where: { id: sessionId },
-        include: { teacherProfile: true },
+        include: { teacherProfile: true, subject: true },
       });
       if (!ses) throw new NotFoundError('Attendance session not found.');
       const existing = await tx.attendanceRecord.findUnique({
@@ -814,10 +834,23 @@ router.post(
           reason,
         },
       });
-      return { record, audit };
+      const student = await tx.studentProfile.findUnique({
+        where: { id: studentProfileId },
+        select: { userId: true },
+      });
+      return { record, audit, studentUserId: student?.userId, subjectName: ses.subject.name, sessionCode: ses.sessionCode };
     });
 
-    return sendSuccess(res, result, { message: 'Attendance corrected and audit trail recorded.' });
+    if (result.studentUserId) {
+      await createNotificationsForUsers([result.studentUserId], {
+        title: 'Attendance Updated',
+        message: `Your attendance for ${result.subjectName || result.sessionCode} was marked ${status}. Reason: ${reason}`,
+        category: 'ATTENDANCE',
+        linkPath: '/student/attendance',
+      });
+    }
+
+    return sendSuccess(res, { record: result.record, audit: result.audit }, { message: 'Attendance corrected and audit trail recorded.' });
   })
 );
 
@@ -826,6 +859,9 @@ router.get(
   '/student/:studentProfileId',
   asyncHandler(async (req, res) => {
     const { studentProfileId } = req.params;
+    if (req.user?.role === 'STUDENT' && req.user.studentProfileId !== studentProfileId) {
+      throw new ForbiddenError('You can only view your own attendance record.');
+    }
     if (getDataMode() === 'demo-fallback') {
       return sendSuccess(res, demoStore.getStudentAttendanceSummary(studentProfileId));
     }
@@ -912,6 +948,7 @@ router.get(
 // All records (filterable for admin)
 router.get(
   '/records',
+  requireRoles('TEACHER', 'ADMIN'),
   asyncHandler(async (req, res) => {
     const departmentId = String(req.query.departmentId || '').trim();
     const subjectId = String(req.query.subjectId || '').trim();
@@ -982,6 +1019,7 @@ router.get(
 // Correction audit trail
 router.get(
   '/audits',
+  requireRoles('TEACHER', 'ADMIN'),
   asyncHandler(async (_req, res) => {
     if (getDataMode() === 'demo-fallback') {
       const audits = demoStore.attendanceAudits.map((a) => {
@@ -1031,6 +1069,7 @@ router.get(
 // Low-attendance report
 router.get(
   '/reports/low-attendance',
+  requireRoles('TEACHER', 'ADMIN'),
   asyncHandler(async (req, res) => {
     const threshold = Math.min(100, Math.max(1, Number(req.query.threshold || 75)));
     if (getDataMode() === 'demo-fallback') {

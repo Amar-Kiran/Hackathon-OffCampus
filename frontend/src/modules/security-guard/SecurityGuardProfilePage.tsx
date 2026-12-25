@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Save, Shield } from 'lucide-react';
+import { Save } from 'lucide-react';
 import { useRole } from '@/context/RoleContext';
 import { api, extractErrorMessage } from '@/services/api';
 import { useToast } from '@/components/shared/Toast';
 import { ErrorState, LoadingState, PageHeader } from '@/components/shared/Common';
 import { ChangePasswordCard } from '@/components/shared/ChangePasswordCard';
+import { ProfilePictureUploader } from '@/components/shared/ProfilePictureUploader';
 import { Button, Card, Input, Label } from '@/components/ui/Primitives';
 
 export function SecurityGuardProfilePage() {
@@ -61,11 +62,9 @@ export function SecurityGuardProfilePage() {
         description="View your badge assignment and update permitted contact and shift information."
       />
       <Card className="max-w-2xl p-6">
-        <div className="mb-6 flex items-center gap-4 border-b border-slate-100 pb-5">
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500 text-slate-950">
-            <Shield className="h-9 w-9" />
-          </div>
-          <div>
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-5">
+          <ProfilePictureUploader />
+          <div className="text-right">
             <h3 className="text-lg font-bold text-slate-900">{data.user?.fullName}</h3>
             <p className="text-xs text-slate-500">
               {data.guardId} · Badge: {data.badgeNumber || 'SG-104'}

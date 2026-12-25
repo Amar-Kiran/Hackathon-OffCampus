@@ -68,6 +68,8 @@ export function AdminClassesPage() {
   const { notify } = useToast();
   const [clsModal, setClsModal] = useState(false);
   const [secModal, setSecModal] = useState(false);
+  const [editCls, setEditCls] = useState<any>(null);
+  const [editSec, setEditSec] = useState<any>(null);
   const [clsForm, setClsForm] = useState({ name: '', year: 1, semester: 1, departmentId: 'dept-cse' });
   const [secForm, setSecForm] = useState({ name: 'A', classId: '', room: '' });
 
@@ -79,9 +81,29 @@ export function AdminClassesPage() {
     onSuccess: () => { notify('Class created.', 'success'); setClsModal(false); qc.invalidateQueries({ queryKey: ['classes'] }); },
     onError: (e) => notify(extractErrorMessage(e), 'error'),
   });
+  const updateCls = useMutation({
+    mutationFn: async () => (await api.put(`/admin/classes/${editCls.id}`, { name: editCls.name, year: Number(editCls.year), semester: Number(editCls.semester), departmentId: editCls.departmentId })).data,
+    onSuccess: () => { notify('Class updated.', 'success'); setEditCls(null); qc.invalidateQueries({ queryKey: ['classes'] }); },
+    onError: (e) => notify(extractErrorMessage(e), 'error'),
+  });
+  const delCls = useMutation({
+    mutationFn: async (id: string) => (await api.delete(`/admin/classes/${id}`)).data,
+    onSuccess: () => { notify('Class deleted.', 'info'); qc.invalidateQueries({ queryKey: ['classes'] }); },
+    onError: (e) => notify(extractErrorMessage(e), 'error'),
+  });
   const addSec = useMutation({
     mutationFn: async () => (await api.post('/admin/sections', secForm)).data,
     onSuccess: () => { notify('Section added.', 'success'); setSecModal(false); qc.invalidateQueries({ queryKey: ['classes'] }); },
+    onError: (e) => notify(extractErrorMessage(e), 'error'),
+  });
+  const updateSec = useMutation({
+    mutationFn: async () => (await api.put(`/admin/sections/${editSec.id}`, { name: editSec.name, room: editSec.room, classId: editSec.classId })).data,
+    onSuccess: () => { notify('Section updated.', 'success'); setEditSec(null); qc.invalidateQueries({ queryKey: ['classes'] }); },
+    onError: (e) => notify(extractErrorMessage(e), 'error'),
+  });
+  const delSec = useMutation({
+    mutationFn: async (id: string) => (await api.delete(`/admin/sections/${id}`)).data,
+    onSuccess: () => { notify('Section deleted.', 'info'); qc.invalidateQueries({ queryKey: ['classes'] }); },
     onError: (e) => notify(extractErrorMessage(e), 'error'),
   });
 
@@ -90,7 +112,7 @@ export function AdminClassesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Classes and Sections"
-        description="Configure academic classes, years, semesters, and classroom sections."
+        description="Add, edit, and configure academic classes, years, semesters, and classroom sections."
         actions={
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => { setSecForm({ name: 'A', classId: q.data?.[0]?.id || '', room: '' }); setSecModal(true); }}><Plus className="h-4 w-4" /> Add Section</Button>
@@ -101,14 +123,50 @@ export function AdminClassesPage() {
       <div className="grid gap-4 md:grid-cols-2">
         {(q.data || []).map((c: any) => (
           <Card key={c.id} className="p-5">
-            <span className="rounded bg-navy-50 px-2 py-0.5 text-[11px] font-bold text-navy-900">{c.department?.code}</span>
-            <h3 className="mt-1.5 text-base font-bold text-slate-900">{c.name}</h3>
-            <p className="text-xs text-slate-500">Year {c.year} · Semester {c.semester}</p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="rounded bg-navy-50 px-2 py-0.5 text-[11px] font-bold text-navy-900">{c.department?.code}</span>
+                <h3 className="mt-1.5 text-base font-bold text-slate-900">{c.name}</h3>
+                <p className="text-xs text-slate-500">Year {c.year} · Semester {c.semester}</p>
+              </div>
+              <div className="flex gap-1">
+                <button
+                  onClick={() => setEditCls({ id: c.id, name: c.name, year: c.year, semester: c.semester, departmentId: c.departmentId })}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-navy-900"
+                  title="Edit class"
+                >
+                  <Edit3 className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={() => { if (confirm(`Delete class "${c.name}"?`)) delCls.mutate(c.id); }}
+                  className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                  title="Delete class"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
             <div className="mt-3 flex flex-wrap gap-2">
               {(c.sections || []).map((s: any) => (
-                <span key={s.id} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700">
-                  Sec {s.name} {s.room && `(${s.room})`}
-                </span>
+                <div key={s.id} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                  <span>Sec {s.name} {s.room && `(${s.room})`}</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditSec({ id: s.id, name: s.name, room: s.room || '', classId: c.id })}
+                    className="text-slate-400 hover:text-navy-900"
+                    title="Edit section"
+                  >
+                    <Edit3 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { if (confirm(`Delete Section ${s.name}?`)) delSec.mutate(s.id); }}
+                    className="text-slate-400 hover:text-rose-600"
+                    title="Delete section"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
               ))}
             </div>
           </Card>
@@ -125,6 +183,19 @@ export function AdminClassesPage() {
           <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setClsModal(false)}>Cancel</Button><Button onClick={() => addCls.mutate()}>Create</Button></div>
         </div>
       </Modal>
+      <Modal open={Boolean(editCls)} onClose={() => setEditCls(null)} title="Edit Class">
+        {editCls && (
+          <div className="space-y-3">
+            <div><Label>Class Name *</Label><Input value={editCls.name} onChange={(e) => setEditCls({ ...editCls, name: e.target.value })} /></div>
+            <div><Label>Department</Label><Select value={editCls.departmentId} onChange={(e) => setEditCls({ ...editCls, departmentId: e.target.value })}>{(depts.data || []).map((d: any) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div><Label>Year</Label><Input type="number" value={editCls.year} onChange={(e) => setEditCls({ ...editCls, year: Number(e.target.value) })} /></div>
+              <div><Label>Semester</Label><Input type="number" value={editCls.semester} onChange={(e) => setEditCls({ ...editCls, semester: Number(e.target.value) })} /></div>
+            </div>
+            <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setEditCls(null)}>Cancel</Button><Button onClick={() => updateCls.mutate()}>Save Changes</Button></div>
+          </div>
+        )}
+      </Modal>
       <Modal open={secModal} onClose={() => setSecModal(false)} title="Add Section">
         <div className="space-y-3">
           <div><Label>Class</Label><Select value={secForm.classId} onChange={(e) => setSecForm({ ...secForm, classId: e.target.value })}>{(q.data || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
@@ -132,6 +203,16 @@ export function AdminClassesPage() {
           <div><Label>Room</Label><Input value={secForm.room} onChange={(e) => setSecForm({ ...secForm, room: e.target.value })} /></div>
           <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setSecModal(false)}>Cancel</Button><Button onClick={() => addSec.mutate()}>Save</Button></div>
         </div>
+      </Modal>
+      <Modal open={Boolean(editSec)} onClose={() => setEditSec(null)} title="Edit Section">
+        {editSec && (
+          <div className="space-y-3">
+            <div><Label>Class</Label><Select value={editSec.classId} onChange={(e) => setEditSec({ ...editSec, classId: e.target.value })}>{(q.data || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
+            <div><Label>Section Name *</Label><Input value={editSec.name} onChange={(e) => setEditSec({ ...editSec, name: e.target.value })} /></div>
+            <div><Label>Room</Label><Input value={editSec.room} onChange={(e) => setEditSec({ ...editSec, room: e.target.value })} /></div>
+            <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setEditSec(null)}>Cancel</Button><Button onClick={() => updateSec.mutate()}>Save Changes</Button></div>
+          </div>
+        )}
       </Modal>
     </div>
   );

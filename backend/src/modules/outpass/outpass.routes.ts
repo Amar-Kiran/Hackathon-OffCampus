@@ -9,6 +9,7 @@ import { generateCode, sendSuccess } from '../../utils/apiResponse';
 import { decryptQrToken, encryptQrToken } from '../../utils/crypto';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { generateRawToken, hashToken, renderQrDataUrl } from '../../utils/qr';
+import { createNotificationsForRoles, createNotificationsForUsers } from '../notifications/notifications.service';
 
 const router = Router();
 
@@ -87,7 +88,7 @@ async function formatOutpassForClient(op: any, includeQr = true) {
     !op.exitedAt &&
     new Date(op.expectedReturnAt).getTime() < Date.now();
 
-  if (op.status === 'APPROVED' && !op.exitTokenUsedAt && !op.exitedAt && !isExpired) {
+  if (op.status === 'APPROVED' && !op.deletedAt && !op.exitTokenUsedAt && !op.exitedAt && !isExpired) {
     activeQrStage = 'OUT_SCAN';
     if (includeQr) {
       const rawExit = decryptQrToken(exitTokenEnc);
@@ -98,7 +99,7 @@ async function formatOutpassForClient(op: any, includeQr = true) {
         );
       }
     }
-  } else if (op.status === 'EXITED' && !op.returnTokenUsedAt && !op.returnedAt) {
+  } else if (op.status === 'EXITED' && !op.deletedAt && !op.returnTokenUsedAt && !op.returnedAt) {
     activeQrStage = 'IN_SCAN';
     if (includeQr) {
       const rawReturn = decryptQrToken(returnTokenEnc);
@@ -144,6 +145,15 @@ function evaluateTwoStageScan(
   stage: 'OUT_SCAN' | 'IN_SCAN' | 'NONE';
   message: string;
 } {
+  if (op.deletedAt) {
+    return {
+      valid: false,
+      verificationStatus: 'CANCELLED',
+      recommendedAction: 'NONE',
+      stage: 'NONE',
+      message: 'This outpass has been archived/deleted and is no longer valid.',
+    };
+  }
   if (op.status === 'CANCELLED') {
     return {
       valid: false,
@@ -365,6 +375,7 @@ router.get(
     const requestedStudentId = String(req.query.studentProfileId || '').trim();
     const status = String(req.query.status || '').trim();
     const search = String(req.query.search || '').trim().toLowerCase();
+    const includeArchived = req.user?.role === 'ADMIN' && req.query.includeArchived === 'true';
 
     // Enforce strict scoping: students can only read their own outpasses
     const effectiveStudentId =
@@ -373,7 +384,9 @@ router.get(
     const includeQr = req.user?.role !== 'SECURITY_GUARD';
 
     if (getDataMode() === 'demo-fallback') {
-      let items = demoStore.outpasses.map((o) => {
+      let items = demoStore.outpasses
+        .filter((o) => includeArchived || !o.deletedAt)
+        .map((o) => {
         const sp = demoStore.studentProfiles.find((s) => s.id === o.studentProfileId);
         const approvals = demoStore.outpassApprovals
           .filter((a) => a.outpassRequestId === o.id)
@@ -405,6 +418,7 @@ router.get(
 
     const items = await prisma.outpassRequest.findMany({
       where: {
+        ...(includeArchived ? {} : { deletedAt: null }),
         ...(effectiveStudentId ? { studentProfileId: effectiveStudentId } : {}),
         ...(status ? { status: status as any } : {}),
         ...(search
@@ -499,6 +513,12 @@ router.post(
         createdAt: new Date().toISOString(),
       };
       demoStore.outpasses.unshift(item);
+      await createNotificationsForRoles(['WARDEN'], {
+        title: `New Outpass Request: ${outpassCode}`,
+        message: `${req.user?.fullName || 'Student'} requested leave to ${destination}.`,
+        category: 'OUTPASS',
+        linkPath: '/warden/outpasses',
+      });
       return sendSuccess(
         res,
         await formatOutpassForClient({ ...item, student: demoStore.hydrateStudent(sp) }),
@@ -518,6 +538,12 @@ router.post(
         status: 'PENDING',
       },
       include: { studentProfile: { include: { user: true, department: true } } },
+    });
+    await createNotificationsForRoles(['WARDEN'], {
+      title: `New Outpass Request: ${outpassCode}`,
+      message: `${req.user?.fullName || 'Student'} requested leave to ${destination}.`,
+      category: 'OUTPASS',
+      linkPath: '/warden/outpasses',
     });
     return sendSuccess(
       res,
@@ -601,6 +627,15 @@ router.post(
       return resOp;
     });
 
+    const studentUser = await prisma.studentProfile.findUnique({ where: { id: updated.studentProfileId }, select: { userId: true } });
+    if (studentUser) {
+      await createNotificationsForUsers([studentUser.userId], {
+        title: `Outpass Approved: ${updated.outpassCode}`,
+        message: 'Your outpass was approved! Your OUT-SCAN QR code is now ready under My Outpasses.',
+        category: 'OUTPASS',
+        linkPath: '/student/outpass',
+      });
+    }
     return sendSuccess(res, await formatOutpassForClient(updated, true), {
       message: `Outpass ${updated.outpassCode} approved. OUT-SCAN QR is now available to the student.`,
     });
@@ -653,6 +688,15 @@ router.post(
       });
       return resOp;
     });
+    const rejStudent = await prisma.studentProfile.findUnique({ where: { id: updated.studentProfileId }, select: { userId: true } });
+    if (rejStudent) {
+      await createNotificationsForUsers([rejStudent.userId], {
+        title: `Outpass Rejected: ${updated.outpassCode}`,
+        message: `Reason: ${reason}`,
+        category: 'OUTPASS',
+        linkPath: '/student/outpass',
+      });
+    }
     return sendSuccess(res, await formatOutpassForClient(updated, false), {
       message: `Outpass ${updated.outpassCode} rejected.`,
     });
@@ -682,6 +726,15 @@ router.post(
     }
     if (op.status !== 'PENDING') throw new AppError('Only pending outpasses can be cancelled.', 400);
     const updated = await prisma.outpassRequest.update({ where: { id }, data: { status: 'CANCELLED' } });
+    const cancelledStudent = await prisma.studentProfile.findUnique({ where: { id: updated.studentProfileId }, select: { userId: true } });
+    if (cancelledStudent) {
+      await createNotificationsForUsers([cancelledStudent.userId], {
+        title: `Outpass Cancelled: ${updated.outpassCode}`,
+        message: 'Your outpass request has been cancelled.',
+        category: 'OUTPASS',
+        linkPath: '/student/outpass',
+      });
+    }
     return sendSuccess(res, await formatOutpassForClient(updated, false), { message: 'Outpass cancelled.' });
   })
 );
@@ -951,6 +1004,15 @@ router.post(
       };
     });
 
+    const exStudent = await prisma.studentProfile.findUnique({ where: { id: result.outpass.studentProfileId }, select: { userId: true } });
+    if (exStudent) {
+      await createNotificationsForUsers([exStudent.userId], {
+        title: `Exit Verified: ${result.outpass.outpassCode}`,
+        message: 'Your campus exit was confirmed. Your separate IN-SCAN QR code is now available for return.',
+        category: 'OUTPASS',
+        linkPath: '/student/outpass',
+      });
+    }
     return sendSuccess(res, result, {
       statusCode: 201,
       message: 'Student exit verified! OUT-SCAN QR invalidated and IN-SCAN QR generated for return.',
@@ -1071,10 +1133,90 @@ router.post(
       };
     });
 
+    const rtStudent = await prisma.studentProfile.findUnique({ where: { id: result.outpass.studentProfileId }, select: { userId: true } });
+    if (rtStudent) {
+      await createNotificationsForUsers([rtStudent.userId], {
+        title: `Return Verified: ${result.outpass.outpassCode}`,
+        message: 'Welcome back! Your campus return has been recorded and the pass is now complete.',
+        category: 'OUTPASS',
+        linkPath: '/student/outpass',
+      });
+    }
     return sendSuccess(res, result, {
       statusCode: 201,
       message: 'Student return verified! IN-SCAN QR invalidated. Status: Returned to Campus.',
     });
+  })
+);
+
+// DELETE /api/outpasses/:id — Safe soft-delete / archival preserving approval & gate verification audit trail
+router.delete(
+  '/:id',
+  requireRoles('STUDENT', 'ADMIN'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const reason = String(req.body?.reason || req.query?.reason || 'Archived by user').trim();
+    const now = new Date();
+
+    if (getDataMode() === 'demo-fallback') {
+      const op = demoStore.outpasses.find((o) => o.id === id);
+      if (!op) throw new NotFoundError('Outpass not found.');
+      if (req.user?.role === 'STUDENT') {
+        if (op.studentProfileId !== req.user.studentProfileId) {
+          throw new ForbiddenError('You can only delete your own outpass requests.');
+        }
+        if (['APPROVED', 'EXITED', 'RETURNED', 'COMPLETED'].includes(op.status)) {
+          throw new AppError('Approved or verified outpasses cannot be deleted by students. Contact Admin if needed.', 400);
+        }
+      }
+      op.deletedAt = now.toISOString();
+      op.deletedById = req.user!.id;
+      op.deleteReason = reason;
+      op.exitTokenEnc = null;
+      op.returnTokenEnc = null;
+      demoStore.accountAuditLogs.unshift({
+        id: demoStore.makeId('aaud'),
+        actorUserId: req.user!.id,
+        targetUserId: null,
+        action: 'OUTPASS_ARCHIVED',
+        details: `Archived outpass ${op.outpassCode} (audit history preserved). Reason: ${reason}`,
+        createdAt: now.toISOString(),
+      });
+      return sendSuccess(res, { id, archived: true }, { message: `Outpass ${op.outpassCode} archived safely (audit history preserved).` });
+    }
+
+    const op = await prisma.outpassRequest.findUnique({ where: { id } });
+    if (!op) throw new NotFoundError('Outpass not found.');
+    if (req.user?.role === 'STUDENT') {
+      if (op.studentProfileId !== req.user.studentProfileId) {
+        throw new ForbiddenError('You can only delete your own outpass requests.');
+      }
+      if (['APPROVED', 'EXITED', 'RETURNED', 'COMPLETED'].includes(op.status)) {
+        throw new AppError('Approved or verified outpasses cannot be deleted by students. Contact Admin if needed.', 400);
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.outpassRequest.update({
+        where: { id },
+        data: {
+          deletedAt: now,
+          deletedById: req.user!.id,
+          deleteReason: reason,
+          exitTokenEnc: null,
+          returnTokenEnc: null,
+        },
+      });
+      await tx.accountAuditLog.create({
+        data: {
+          actorUserId: req.user!.id,
+          action: 'OUTPASS_ARCHIVED',
+          details: `Archived outpass ${op.outpassCode} (audit & gate history preserved). Reason: ${reason}`,
+        },
+      });
+    });
+
+    return sendSuccess(res, { id, archived: true }, { message: `Outpass ${op.outpassCode} archived safely (audit history preserved).` });
   })
 );
 

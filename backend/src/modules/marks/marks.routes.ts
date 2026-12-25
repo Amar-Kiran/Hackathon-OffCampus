@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDataMode, prisma } from '../../config/prisma';
 import { demoStore } from '../../data/demoStore';
+import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { computeGrade, sendSuccess } from '../../utils/apiResponse';
 import { AppError, ForbiddenError, NotFoundError } from '../../utils/errors';
+import { createNotificationsForUsers } from '../notifications/notifications.service';
 
 const router = Router();
 
@@ -27,8 +29,12 @@ const bulkMarksSchema = z.object({
 
 router.get(
   '/',
+  requireRoles('STUDENT', 'TEACHER', 'ADMIN'),
   asyncHandler(async (req, res) => {
-    const studentProfileId = String(req.query.studentProfileId || '').trim();
+    const studentProfileId =
+      req.user?.role === 'STUDENT'
+        ? req.user.studentProfileId || ''
+        : String(req.query.studentProfileId || '').trim();
     const subjectId = String(req.query.subjectId || '').trim();
     const examinationId = String(req.query.examinationId || '').trim();
 
@@ -81,9 +87,14 @@ router.get(
 
 router.post(
   '/bulk',
+  requireRoles('TEACHER', 'ADMIN'),
   validateBody(bulkMarksSchema),
   asyncHandler(async (req, res) => {
-    const { teacherProfileId, examinationId, subjectId, entries } = req.body;
+    const { examinationId, subjectId, entries } = req.body;
+    const teacherProfileId =
+      req.user?.role === 'TEACHER'
+        ? req.user.teacherProfileId || undefined
+        : req.body.teacherProfileId;
 
     for (const e of entries) {
       if (e.marksObtained > e.maxMarks) {
@@ -97,7 +108,8 @@ router.post(
       if (!exam || !sub) throw new NotFoundError('Examination or subject not found.');
 
       // Enforce intended permission model: teacher can update marks only for assigned subjects
-      if (teacherProfileId && req.roleContext?.role !== 'ADMIN') {
+      if (req.user?.role === 'TEACHER') {
+        if (!teacherProfileId) throw new ForbiddenError('Teacher profile not linked.');
         const assigned = demoStore.teacherAssignments.some(
           (a) => a.teacherProfileId === teacherProfileId && a.subjectId === subjectId
         );
@@ -136,10 +148,24 @@ router.post(
         demoStore.marks.push(created);
         return created;
       });
-      return sendSuccess(res, saved, { message: `Saved marks for ${saved.length} student(s).` });
+      const spRows = await prisma.studentProfile.findMany({
+      where: { id: { in: entries.map((e: any) => e.studentProfileId) } },
+      select: { userId: true },
+    });
+    await createNotificationsForUsers(
+      spRows.map((r) => r.userId),
+      {
+        title: 'Marks Published / Updated',
+        message: 'New examination marks have been posted to your Marks sheet.',
+        category: 'MARKS',
+        linkPath: '/student/marks',
+      }
+    );
+    return sendSuccess(res, saved, { message: `Saved marks for ${saved.length} student(s).` });
     }
 
-    if (teacherProfileId && req.roleContext?.role !== 'ADMIN') {
+    if (req.user?.role === 'TEACHER') {
+      if (!teacherProfileId) throw new ForbiddenError('Teacher profile not linked.');
       const assigned = await prisma.teacherAssignment.findFirst({
         where: { teacherProfileId, subjectId },
       });
@@ -178,6 +204,19 @@ router.post(
           },
         });
       })
+    );
+    const spRows = await prisma.studentProfile.findMany({
+      where: { id: { in: entries.map((e: any) => e.studentProfileId) } },
+      select: { userId: true },
+    });
+    await createNotificationsForUsers(
+      spRows.map((r) => r.userId),
+      {
+        title: 'Marks Published / Updated',
+        message: 'New examination marks have been posted to your Marks sheet.',
+        category: 'MARKS',
+        linkPath: '/student/marks',
+      }
     );
     return sendSuccess(res, saved, { message: `Saved marks for ${saved.length} student(s).` });
   })

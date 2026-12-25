@@ -100,7 +100,7 @@ export default function App() {
               <Route path="/teacher" element={<ProtectedPortal expectedRole="TEACHER" />}>
                 <Route index element={<TeacherDashboard />} />
                 <Route path="attendance" element={<TeacherAttendancePage />} />
-                <Route path="updates" element={<AnnouncementsPage role="TEACHER" />} />
+                <Route path="updates" element={<AnnouncementsPage role="TEACHER" canCreate />} />
                 <Route path="events" element={<EventsPage mode="teacher" />} />
                 <Route path="marks" element={<TeacherMarksPage />} />
                 <Route path="profile" element={<TeacherProfilePage />} />

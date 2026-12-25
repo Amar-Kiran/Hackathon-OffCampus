@@ -9,6 +9,7 @@ export interface ActivePersona {
   displayName: string;
   subtitle: string;
   email: string;
+  avatarUrl?: string | null;
   mustChangePassword?: boolean;
   studentProfileId?: string | null;
   teacherProfileId?: string | null;
@@ -52,6 +53,7 @@ function toPersona(u: AuthUserResponse): ActivePersona {
     displayName: u.fullName,
     subtitle: u.profileLabel,
     email: u.email,
+    avatarUrl: u.avatarUrl,
     mustChangePassword: u.mustChangePassword,
     studentProfileId: u.studentProfileId,
     teacherProfileId: u.teacherProfileId,

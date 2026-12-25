@@ -89,6 +89,7 @@ export function SecurityGuardScanPage() {
   });
 
   const resetAll = () => {
+    setCameraActive(false);
     setVerification(null);
     setReceipt(null);
     setConfirmAction(null);
@@ -116,8 +117,8 @@ export function SecurityGuardScanPage() {
           <button
             type="button"
             onClick={() => {
+              setCameraActive(false);
               setScanMode('EXIT');
-              setCameraActive(true);
             }}
             className={`flex items-center justify-between rounded-2xl border-2 p-4 text-left transition-all ${
               scanMode === 'EXIT'
@@ -127,8 +128,8 @@ export function SecurityGuardScanPage() {
           >
             <div>
               <p className="text-xs font-bold uppercase tracking-wide text-amber-700">Stage 1 · Leaving Campus</p>
-              <p className="mt-0.5 text-base font-extrabold text-slate-900">Scan OUT-SCAN QR</p>
-              <p className="text-xs text-slate-500">Verify student exit & auto-issue IN-SCAN QR</p>
+              <p className="mt-0.5 text-base font-extrabold text-slate-900">Select OUT-SCAN Mode</p>
+              <p className="text-xs text-slate-500">Then click Start Scanning below to verify exit</p>
             </div>
             <div className="rounded-xl bg-amber-500 p-3 text-slate-950">
               <LogOut className="h-5 w-5" />
@@ -138,8 +139,8 @@ export function SecurityGuardScanPage() {
           <button
             type="button"
             onClick={() => {
+              setCameraActive(false);
               setScanMode('RETURN');
-              setCameraActive(true);
             }}
             className={`flex items-center justify-between rounded-2xl border-2 p-4 text-left transition-all ${
               scanMode === 'RETURN'
@@ -149,8 +150,8 @@ export function SecurityGuardScanPage() {
           >
             <div>
               <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">Stage 2 · Returning to Campus</p>
-              <p className="mt-0.5 text-base font-extrabold text-slate-900">Scan IN-SCAN QR</p>
-              <p className="text-xs text-slate-500">Verify return & invalidate IN-SCAN token</p>
+              <p className="mt-0.5 text-base font-extrabold text-slate-900">Select IN-SCAN Mode</p>
+              <p className="text-xs text-slate-500">Then click Start Scanning below to verify return</p>
             </div>
             <div className="rounded-xl bg-emerald-600 p-3 text-white">
               <LogIn className="h-5 w-5" />
@@ -211,6 +212,15 @@ export function SecurityGuardScanPage() {
               active={cameraActive}
               onToggle={setCameraActive}
               onScan={(text) => validateMutation.mutate(text)}
+              startLabel={
+                verification
+                  ? 'Scan Again'
+                  : scanMode === 'EXIT'
+                  ? 'Start OUT-SCAN Camera'
+                  : scanMode === 'RETURN'
+                  ? 'Start IN-SCAN Camera'
+                  : 'Start Scanning'
+              }
             />
 
             {/* Lookup by Outpass ID / Demo token for desktop testing */}

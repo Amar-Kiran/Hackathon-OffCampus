@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDataMode, prisma } from '../../config/prisma';
 import { demoStore } from '../../data/demoStore';
+import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
 import { NotFoundError } from '../../utils/errors';
+import { createNotificationsForRoles } from '../notifications/notifications.service';
 
 const router = Router();
 
@@ -66,6 +68,7 @@ router.get(
 
 router.post(
   '/exam-schedules',
+  requireRoles('ADMIN'),
   validateBody(scheduleSchema),
   asyncHandler(async (req, res) => {
     if (getDataMode() === 'demo-fallback') {
@@ -83,12 +86,19 @@ router.post(
       data: { ...req.body, examDate: new Date(req.body.examDate), isPublished: req.body.isPublished ?? true },
       include: { department: true, class: true, subject: true },
     });
+    await createNotificationsForRoles(['STUDENT', 'TEACHER'], {
+      title: `Exam Schedule Published: ${created.subject.code}`,
+      message: `${created.examName} at ${created.venue}.`,
+      category: 'EXAM',
+      module: 'exams',
+    });
     return sendSuccess(res, created, { statusCode: 201, message: 'Exam schedule published.' });
   })
 );
 
 router.patch(
   '/exam-schedules/:id',
+  requireRoles('ADMIN'),
   validateBody(scheduleSchema.partial()),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
@@ -106,6 +116,7 @@ router.patch(
 
 router.delete(
   '/exam-schedules/:id',
+  requireRoles('ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (getDataMode() === 'demo-fallback') {

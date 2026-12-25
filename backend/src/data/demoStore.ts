@@ -120,6 +120,7 @@ class DemoStore {
   accountAuditLogs: Array<any> = [];
   passwordResetTokens: Array<any> = [];
   marksAuditLogs: Array<any> = [];
+  notifications: Array<any> = [];
   platformSettings: Array<{ key: string; value: string; category: string; description?: string }> = [
     { key: 'institution_name', value: 'Campus360 Institute of Technology', category: 'branding', description: 'Display name across portals' },
     { key: 'academic_year', value: '2026-27', category: 'academic', description: 'Current active academic year' },

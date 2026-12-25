@@ -176,13 +176,14 @@ model User {
   securityGuardProfile SecurityGuardProfile?
   outpassApprovals     OutpassApproval[]
   outpassVerifications OutpassVerification[]
-  eventRegistrations  EventRegistration[]
-  lostFoundItems      LostFoundItem[]
-  complaintUpdates    ComplaintUpdate[]
-  attendanceAudits    AttendanceCorrectionAudit[] @relation("AuditActor")
-  resetTokens         PasswordResetToken[]
-  accountAuditsTarget AccountAuditLog[] @relation("AccountAuditTarget")
-  accountAuditsActor  AccountAuditLog[] @relation("AccountAuditActor")
+  eventRegistrations   EventRegistration[]
+  lostFoundItems       LostFoundItem[]
+  complaintUpdates     ComplaintUpdate[]
+  attendanceAudits     AttendanceCorrectionAudit[] @relation("AuditActor")
+  resetTokens          PasswordResetToken[]
+  accountAuditsTarget  AccountAuditLog[] @relation("AccountAuditTarget")
+  accountAuditsActor   AccountAuditLog[] @relation("AccountAuditActor")
+  notifications        Notification[]
 
   @@index([role])
 }
@@ -463,6 +464,10 @@ model OutpassRequest {
   returnTokenUsedAt  DateTime?
   returnVerifiedAt   DateTime?
   returnVerifiedById String?
+  // Soft deletion / archival (preserves approvals & gate verification audit trail)
+  deletedAt          DateTime?
+  deletedById        String?
+  deleteReason       String?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -627,6 +632,7 @@ model Announcement {
   departmentId    String?
   department      Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   issuingBody     String
+  createdById     String?
   targetRoles     UserRole[]
   publishedAt     DateTime @default(now())
   createdAt       DateTime @default(now())
@@ -900,5 +906,21 @@ model MarksAuditLog {
   createdAt     DateTime @default(now())
 
   @@index([marksRecordId])
+  @@index([createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  category  String    @default("GENERAL")
+  linkPath  String?
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, isRead])
   @@index([createdAt])
 }

@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { useRole } from '@/context/RoleContext';
 import { api } from '@/services/api';
+import { NotificationBell } from '@/components/shared/NotificationBell';
 import { HealthInfo, UserRole } from '@/types';
 import { cn } from '@/utils/cn';
 import { getInitials } from '@/utils/format';
@@ -374,23 +375,7 @@ export function DashboardLayout() {
           </div>
 
           <div className="flex items-center gap-3">
-            <Link
-              to={
-                role === 'STUDENT'
-                  ? '/student/announcements'
-                  : role === 'TEACHER'
-                  ? '/teacher/updates'
-                  : role === 'WARDEN'
-                  ? '/warden/announcements'
-                  : role === 'SECURITY_GUARD'
-                  ? '/security-guard/history'
-                  : '/admin/announcements'
-              }
-              className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-              title="Announcements"
-            >
-              <Bell className="h-5 w-5" />
-            </Link>
+            <NotificationBell />
 
             <button
               onClick={handleLogout}
@@ -401,8 +386,12 @@ export function DashboardLayout() {
             </button>
 
             <div className="flex items-center gap-2.5 border-l border-slate-200 pl-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">
-                {getInitials(persona.displayName)}
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-navy-900 text-xs font-bold text-white">
+                {persona.avatarUrl ? (
+                  <img src={persona.avatarUrl} alt={persona.displayName} className="h-full w-full object-cover" />
+                ) : (
+                  getInitials(persona.displayName)
+                )}
               </div>
               <div className="hidden text-left md:block">
                 <p className="text-xs font-bold leading-tight text-slate-900">{persona.displayName}</p>

@@ -5,7 +5,7 @@ import { demoStore } from '../../data/demoStore';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
-import { NotFoundError } from '../../utils/errors';
+import { NotFoundError, ForbiddenError } from '../../utils/errors';
 
 const router = Router();
 
@@ -90,6 +90,9 @@ router.get(
   '/:id/dashboard',
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    if (req.user?.role === 'STUDENT' && req.user.studentProfileId !== id) {
+      throw new ForbiddenError('You can only view your own dashboard.');
+    }
 
     if (getDataMode() === 'demo-fallback') {
       const sp = demoStore.studentProfiles.find((s) => s.id === id) || demoStore.studentProfiles[0];
@@ -227,7 +230,7 @@ router.get(
       },
       outpassSummary: {
         pending: outpasses.filter((o) => o.status === 'PENDING').length,
-        approved: outpasses.filter((o) => o.status === 'APPROVED').length,
+        approved: outpasses.filter((o) => o.status === 'APPROVED' || o.status === 'EXITED').length,
         total: outpasses.length,
         latest: outpasses.slice(0, 3),
       },
@@ -253,6 +256,9 @@ router.put(
   validateBody(updateStudentSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    if (req.user?.role === 'STUDENT' && req.user.studentProfileId !== id) {
+      throw new ForbiddenError('You can only update your own student profile.');
+    }
     const { fullName, phone, ...profileFields } = req.body;
 
     if (getDataMode() === 'demo-fallback') {

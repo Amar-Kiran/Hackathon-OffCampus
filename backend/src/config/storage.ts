@@ -12,10 +12,36 @@ if (!fs.existsSync(UPLOAD_DIR)) {
 }
 
 let supabaseClient: SupabaseClient | null = null;
+let bucketReady = false;
 if (isSupabaseStorageConfigured) {
   supabaseClient = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false },
   });
+}
+
+async function ensureSupabaseBucket(): Promise<void> {
+  if (!supabaseClient || bucketReady) return;
+  const bucketName = env.SUPABASE_STORAGE_BUCKET;
+  const { data: buckets, error: listErr } = await supabaseClient.storage.listBuckets();
+  if (!listErr && buckets?.some((b) => b.name === bucketName)) {
+    bucketReady = true;
+    return;
+  }
+  const { error: createErr } = await supabaseClient.storage.createBucket(bucketName, {
+    public: true,
+    fileSizeLimit: 5 * 1024 * 1024,
+    allowedMimeTypes: [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'image/gif',
+      'application/pdf',
+    ],
+  });
+  if (createErr && !createErr.message.toLowerCase().includes('already exists')) {
+    throw new Error(`Supabase Storage bucket initialization failed: ${createErr.message}`);
+  }
+  bucketReady = true;
 }
 
 export function getStorageMode(): StorageMode {
@@ -40,12 +66,23 @@ export async function uploadFile(
   const objectPath = `${safeFolder}/${uniqueName}`;
 
   if (supabaseClient) {
-    const { error } = await supabaseClient.storage
+    await ensureSupabaseBucket();
+    let { error } = await supabaseClient.storage
       .from(env.SUPABASE_STORAGE_BUCKET)
       .upload(objectPath, file.buffer, {
         contentType: file.mimetype,
         upsert: false,
       });
+    if (error && error.message.toLowerCase().includes('bucket not found')) {
+      bucketReady = false;
+      await ensureSupabaseBucket();
+      ({ error } = await supabaseClient.storage
+        .from(env.SUPABASE_STORAGE_BUCKET)
+        .upload(objectPath, file.buffer, {
+          contentType: file.mimetype,
+          upsert: false,
+        }));
+    }
     if (error) {
       throw new Error(`Supabase Storage upload failed: ${error.message}`);
     }

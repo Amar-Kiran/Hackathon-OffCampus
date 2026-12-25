@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDataMode, prisma } from '../../config/prisma';
+import { uploadFile } from '../../config/storage';
 import { demoStore } from '../../data/demoStore';
 import { asyncHandler } from '../../middleware/errorHandler';
+import { uploadMiddleware } from '../../middleware/upload';
 import { validateBody } from '../../middleware/validate';
 import { computeGrade, sendSuccess } from '../../utils/apiResponse';
-import { ConflictError, NotFoundError } from '../../utils/errors';
+import { AppError, ConflictError, NotFoundError } from '../../utils/errors';
 
 const router = Router();
 
@@ -167,6 +169,10 @@ router.put(
     const updated = await prisma.$transaction(async (tx) => {
       const tp = await tx.teacherProfile.findUnique({ where: { id } });
       if (!tp) throw new NotFoundError('Teacher not found.');
+      if (normEmail) {
+        const dup = await tx.user.findFirst({ where: { email: normEmail, NOT: { id: tp.userId } } });
+        if (dup) throw new ConflictError('Email is already registered to another user.');
+      }
       if (fullName !== undefined || normEmail !== undefined || phone !== undefined) {
         await tx.user.update({
           where: { id: tp.userId },
@@ -324,6 +330,24 @@ router.post(
   })
 );
 
+router.put(
+  '/classes/:id',
+  validateBody(z.object({ name: z.string().min(2).optional(), year: z.coerce.number().int().min(1).max(5).optional(), semester: z.coerce.number().int().min(1).max(10).optional(), departmentId: z.string().min(1).optional() })),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const c = demoStore.classes.find((x) => x.id === id);
+      if (!c) throw new NotFoundError('Class not found.');
+      Object.assign(c, req.body);
+      await logAudit(req.user?.id, null, 'CLASS_UPDATED', `Updated class ${c.name}`);
+      return sendSuccess(res, c, { message: 'Class updated successfully.' });
+    }
+    const updated = await prisma.class.update({ where: { id }, data: req.body, include: { department: true, sections: true } });
+    await logAudit(req.user?.id, null, 'CLASS_UPDATED', `Updated class ${updated.name}`);
+    return sendSuccess(res, updated, { message: 'Class updated successfully.' });
+  })
+);
+
 router.delete(
   '/classes/:id',
   asyncHandler(async (req, res) => {
@@ -347,6 +371,37 @@ router.post(
       return sendSuccess(res, s, { statusCode: 201, message: 'Section created.' });
     }
     return sendSuccess(res, await prisma.section.create({ data: req.body }), { statusCode: 201, message: 'Section created.' });
+  })
+);
+
+router.put(
+  '/sections/:id',
+  validateBody(z.object({ name: z.string().min(1).max(20).optional(), classId: z.string().min(1).optional(), room: z.string().max(40).optional().nullable() })),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const s = demoStore.sections.find((x) => x.id === id);
+      if (!s) throw new NotFoundError('Section not found.');
+      Object.assign(s, req.body);
+      await logAudit(req.user?.id, null, 'SECTION_UPDATED', `Updated section ${s.name}`);
+      return sendSuccess(res, s, { message: 'Section updated successfully.' });
+    }
+    const updated = await prisma.section.update({ where: { id }, data: req.body });
+    await logAudit(req.user?.id, null, 'SECTION_UPDATED', `Updated section ${updated.name}`);
+    return sendSuccess(res, updated, { message: 'Section updated successfully.' });
+  })
+);
+
+router.delete(
+  '/sections/:id',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      demoStore.sections = demoStore.sections.filter((s) => s.id !== id);
+      return sendSuccess(res, { id }, { message: 'Section deleted.' });
+    }
+    await prisma.section.delete({ where: { id } });
+    return sendSuccess(res, { id }, { message: 'Section deleted.' });
   })
 );
 
@@ -656,6 +711,42 @@ router.get(
         return acc;
       }, {}),
     });
+  })
+);
+
+// Admin: Upload or remove another user's profile picture
+router.post(
+  '/users/:id/profile-picture',
+  uploadMiddleware.single('file'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (!req.file || !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(req.file.mimetype)) {
+      throw new AppError('Upload a valid image file (JPEG, PNG, WebP, or GIF).', 400);
+    }
+    const stored = await uploadFile(req.file, 'avatars');
+    if (getDataMode() === 'demo-fallback') {
+      const u = demoStore.users.find((x) => x.id === id);
+      if (!u) throw new NotFoundError('User not found.');
+      u.avatarUrl = stored.fileUrl;
+      return sendSuccess(res, { id, avatarUrl: stored.fileUrl }, { message: 'Profile picture updated.' });
+    }
+    const updated = await prisma.user.update({ where: { id }, data: { avatarUrl: stored.fileUrl }, select: { id: true, avatarUrl: true } });
+    return sendSuccess(res, updated, { message: 'Profile picture updated.' });
+  })
+);
+
+router.delete(
+  '/users/:id/profile-picture',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const u = demoStore.users.find((x) => x.id === id);
+      if (!u) throw new NotFoundError('User not found.');
+      u.avatarUrl = null;
+      return sendSuccess(res, { id, avatarUrl: null }, { message: 'Profile picture removed.' });
+    }
+    const updated = await prisma.user.update({ where: { id }, data: { avatarUrl: null }, select: { id: true, avatarUrl: true } });
+    return sendSuccess(res, updated, { message: 'Profile picture removed.' });
   })
 );
 

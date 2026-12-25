@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDataMode, prisma } from '../../config/prisma';
 import { demoStore } from '../../data/demoStore';
+import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { generateCode, sendSuccess } from '../../utils/apiResponse';
 import { AppError, NotFoundError } from '../../utils/errors';
+import { createNotificationsForRoles, createNotificationsForUsers } from '../notifications/notifications.service';
 
 const router = Router();
 
@@ -64,7 +66,10 @@ const updateRemarkSchema = z.object({
 router.get(
   '/',
   asyncHandler(async (req, res) => {
-    const studentProfileId = String(req.query.studentProfileId || '').trim();
+    const studentProfileId =
+      req.user?.role === 'STUDENT'
+        ? req.user.studentProfileId || ''
+        : String(req.query.studentProfileId || '').trim();
     const category = String(req.query.category || '').trim();
     const status = String(req.query.status || '').trim();
     const departmentId = String(req.query.departmentId || '').trim();
@@ -139,9 +144,14 @@ router.get(
 
 router.post(
   '/',
+  requireRoles('STUDENT', 'ADMIN'),
   validateBody(createComplaintSchema),
   asyncHandler(async (req, res) => {
-    const { studentProfileId, title, description, category, location, attachment } = req.body;
+    const { title, description, category, location, attachment } = req.body;
+    const studentProfileId =
+      req.user?.role === 'STUDENT'
+        ? req.user.studentProfileId || req.body.studentProfileId
+        : req.body.studentProfileId;
     const complaintCode = generateCode('CMP');
     const now = new Date();
 
@@ -213,6 +223,16 @@ router.post(
       include: { updates: true, attachments: true, studentProfile: { include: { user: true } } },
     });
 
+    await createNotificationsForRoles(
+      category === 'HOSTEL' ? ['ADMIN', 'WARDEN'] : ['ADMIN'],
+      {
+        title: `New Complaint: ${complaintCode}`,
+        message: `${title} (${location})`,
+        category: 'COMPLAINT',
+        module: 'complaints',
+      }
+    );
+
     return sendSuccess(res, { ...created, student: created.studentProfile }, {
       statusCode: 201,
       message: `Complaint ${complaintCode} submitted successfully.`,
@@ -222,6 +242,7 @@ router.post(
 
 router.post(
   '/:id/assign',
+  requireRoles('ADMIN'),
   validateBody(assignSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
@@ -237,8 +258,8 @@ router.post(
       if (['SUBMITTED', 'PENDING'].includes(c.status)) c.status = 'ASSIGNED';
       c.updates.push({
         id: demoStore.makeId('cu'),
-        actorName: actorName || 'Dr. Suresh Bhatia',
-        actorRole: 'ADMIN',
+        actorName: req.user?.fullName || actorName || 'Administrator',
+        actorRole: req.user?.role || 'ADMIN',
         status: c.status,
         message: remarks || `Assigned to ${dept.name}${assignedTo ? ` (${assignedTo})` : ''}.`,
         createdAt: now.toISOString(),
@@ -276,6 +297,7 @@ router.post(
 
 router.patch(
   '/:id/status',
+  requireRoles('ADMIN', 'WARDEN'),
   validateBody(statusSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
@@ -295,8 +317,8 @@ router.patch(
       if (status === 'RESOLVED') c.resolvedAt = now.toISOString();
       c.updates.push({
         id: demoStore.makeId('cu'),
-        actorName: actorName || (req.roleContext?.role === 'WARDEN' ? 'Mr. Prakash Nair' : 'Dr. Suresh Bhatia'),
-        actorRole: actorRole || req.roleContext?.role || 'ADMIN',
+        actorName: req.user?.fullName || actorName || 'Staff',
+        actorRole: req.user?.role || actorRole || 'ADMIN',
         status,
         message: message || rejectionReason || resolutionNotes || `Status updated to ${status}.`,
         createdAt: now.toISOString(),
@@ -328,12 +350,23 @@ router.patch(
       });
     });
 
+    const cmpStu = await prisma.studentProfile.findUnique({ where: { id: updated.studentProfileId }, select: { userId: true } });
+    if (cmpStu) {
+      await createNotificationsForUsers([cmpStu.userId], {
+        title: `Complaint Update: ${updated.complaintCode}`,
+        message: `Status changed to ${status}. ${message || resolutionNotes || rejectionReason || ''}`.trim(),
+        category: 'COMPLAINT',
+        linkPath: '/student/complaints',
+      });
+    }
+
     return sendSuccess(res, updated, { message: `Complaint status updated to ${status}.` });
   })
 );
 
 router.post(
   '/:id/updates',
+  requireRoles('ADMIN', 'WARDEN', 'STUDENT'),
   validateBody(updateRemarkSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;

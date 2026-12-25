@@ -21,6 +21,7 @@ import adminRouter from './modules/admin/admin.routes';
 import superAdminRouter from './modules/superAdmin/superAdmin.routes';
 import wardenRouter from './modules/warden/warden.routes';
 import securityGuardRouter from './modules/securityGuard/securityGuard.routes';
+import notificationsRouter from './modules/notifications/notifications.routes';
 import attendanceRouter from './modules/attendance/attendance.routes';
 import outpassRouter from './modules/outpass/outpass.routes';
 import complaintsRouter from './modules/complaints/complaints.routes';
@@ -141,6 +142,7 @@ app.use('/api/announcements', announcementsRouter);
 app.use('/api/marks', marksRouter);
 app.use('/api', examsRouter);
 app.use('/api/campus', campusRouter);
+app.use('/api/notifications', notificationsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

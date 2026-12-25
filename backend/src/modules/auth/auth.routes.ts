@@ -15,8 +15,12 @@ import {
   signSessionToken,
   verifyPassword,
 } from '../../utils/crypto';
+import { uploadFile } from '../../config/storage';
+import { uploadMiddleware } from '../../middleware/upload';
 import { hashToken } from '../../utils/qr';
 import { AppError } from '../../utils/errors';
+
+const ALLOWED_AVATAR_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 const router = Router();
 
@@ -297,6 +301,50 @@ router.post(
     });
 
     return sendSuccess(res, null, { message: 'Password reset successfully. You can now log in.' });
+  })
+);
+
+// POST /api/auth/profile-picture — Upload or replace authenticated user's profile picture
+router.post(
+  '/profile-picture',
+  requireAuth,
+  uploadMiddleware.single('file'),
+  asyncHandler(async (req, res) => {
+    if (!req.file) {
+      throw new AppError('Please choose an image file (JPEG, PNG, WebP, or GIF).', 400);
+    }
+    if (!ALLOWED_AVATAR_MIMES.has(req.file.mimetype)) {
+      throw new AppError('Only image files (JPEG, PNG, WebP, GIF) are allowed for profile pictures.', 400);
+    }
+    const stored = await uploadFile(req.file, 'avatars');
+    const userId = req.user!.id;
+
+    if (getDataMode() === 'demo-fallback') {
+      const u = demoStore.users.find((x) => x.id === userId);
+      if (!u) throw new AppError('Account not found.', 404);
+      u.avatarUrl = stored.fileUrl;
+      return sendSuccess(res, { user: await loadSafeUser(userId), avatarUrl: stored.fileUrl }, { message: 'Profile picture updated.' });
+    }
+
+    await prisma.user.update({ where: { id: userId }, data: { avatarUrl: stored.fileUrl } });
+    return sendSuccess(res, { user: await loadSafeUser(userId), avatarUrl: stored.fileUrl }, { message: 'Profile picture updated.' });
+  })
+);
+
+// DELETE /api/auth/profile-picture — Remove authenticated user's profile picture
+router.delete(
+  '/profile-picture',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const userId = req.user!.id;
+    if (getDataMode() === 'demo-fallback') {
+      const u = demoStore.users.find((x) => x.id === userId);
+      if (!u) throw new AppError('Account not found.', 404);
+      u.avatarUrl = null;
+      return sendSuccess(res, { user: await loadSafeUser(userId), avatarUrl: null }, { message: 'Profile picture removed.' });
+    }
+    await prisma.user.update({ where: { id: userId }, data: { avatarUrl: null } });
+    return sendSuccess(res, { user: await loadSafeUser(userId), avatarUrl: null }, { message: 'Profile picture removed.' });
   })
 );
 

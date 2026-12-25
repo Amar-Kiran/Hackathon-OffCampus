@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDataMode, prisma } from '../../config/prisma';
 import { demoStore } from '../../data/demoStore';
+import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
@@ -123,6 +124,7 @@ router.get(
 
 router.post(
   '/locations',
+  requireRoles('ADMIN'),
   validateBody(locationSchema),
   asyncHandler(async (req, res) => {
     if (getDataMode() === 'demo-fallback') {
@@ -137,6 +139,7 @@ router.post(
 
 router.delete(
   '/locations/:id',
+  requireRoles('ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (getDataMode() === 'demo-fallback') {
@@ -159,6 +162,7 @@ router.get(
 
 router.post(
   '/services',
+  requireRoles('ADMIN'),
   validateBody(serviceSchema),
   asyncHandler(async (req, res) => {
     if (getDataMode() === 'demo-fallback') {
@@ -172,6 +176,7 @@ router.post(
 
 router.delete(
   '/services/:id',
+  requireRoles('ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (getDataMode() === 'demo-fallback') {
@@ -224,6 +229,7 @@ router.get(
 
 router.post(
   '/directory',
+  requireRoles('ADMIN'),
   validateBody(directorySchema),
   asyncHandler(async (req, res) => {
     if (getDataMode() === 'demo-fallback') {
@@ -237,6 +243,7 @@ router.post(
 
 router.delete(
   '/directory/:id',
+  requireRoles('ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (getDataMode() === 'demo-fallback') {
@@ -284,6 +291,7 @@ router.post(
 
 router.patch(
   '/lost-found/:id',
+  requireRoles('ADMIN', 'WARDEN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const status = String(req.body.status || 'RESOLVED').toUpperCase();
@@ -314,6 +322,7 @@ router.get(
 
 router.post(
   '/emergency-contacts',
+  requireRoles('ADMIN'),
   validateBody(emergencySchema),
   asyncHandler(async (req, res) => {
     if (getDataMode() === 'demo-fallback') {
@@ -327,6 +336,7 @@ router.post(
 
 router.delete(
   '/lost-found/:id',
+  requireRoles('ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (getDataMode() === 'demo-fallback') {
@@ -340,6 +350,7 @@ router.delete(
 
 router.delete(
   '/emergency-contacts/:id',
+  requireRoles('ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (getDataMode() === 'demo-fallback') {

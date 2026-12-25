@@ -92,90 +92,145 @@ export function QrCountdownCard({
 }
 
 /**
- * STRICT CAMERA-ONLY QR SCANNER
- * Uses html5-qrcode live camera stream ONLY. Intentionally provides NO gallery upload
- * or file picker button per Campus360 MVP requirements.
+ * Fully releases any MediaStreamTrack attached to videos inside the scanner container
+ * so the physical camera indicator light switches off immediately.
+ */
+function releaseAllVideoTracks(containerId: string) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const videos = container.querySelectorAll('video');
+  videos.forEach((video) => {
+    const stream = video.srcObject as MediaStream | null;
+    if (stream && typeof stream.getTracks === 'function') {
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      });
+    }
+    video.srcObject = null;
+  });
+}
+
+/**
+ * STRICT CAMERA-ONLY QR SCANNER WITH HARDENED LIFECYCLE
+ * - Activates ONLY when `active` is explicitly set true by user button click.
+ * - Immediately stops scanner + releases all MediaStreamTracks on:
+ *   1) successful decode
+ *   2) user clicking Cancel / Stop Camera
+ *   3) component unmount / route navigation
+ * - Never auto-restarts after a scan or error.
  */
 export function QrCameraScanner({
   onScan,
   active,
   onToggle,
+  startLabel = 'Start Scanning',
 }: {
   onScan: (decodedText: string) => void;
   active: boolean;
   onToggle: (next: boolean) => void;
+  startLabel?: string;
 }) {
   const scannerRef = useRef<Html5Qrcode | null>(null);
-  const lastScannedRef = useRef<string>('');
+  const runIdRef = useRef<number>(0);
+  const onScanRef = useRef(onScan);
+  const onToggleRef = useRef(onToggle);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const elementId = 'campus360-qr-reader';
 
   useEffect(() => {
-    const elementId = 'campus360-qr-reader';
-    let cancelled = false;
+    onScanRef.current = onScan;
+  }, [onScan]);
+  useEffect(() => {
+    onToggleRef.current = onToggle;
+  }, [onToggle]);
 
-    const stopScanner = async () => {
-      if (scannerRef.current) {
+  useEffect(() => {
+    const currentRun = ++runIdRef.current;
+    let handledScan = false;
+
+    const hardStop = async () => {
+      const instance = scannerRef.current;
+      scannerRef.current = null;
+      if (instance) {
         try {
-          if (scannerRef.current.isScanning) {
-            await scannerRef.current.stop();
+          if (instance.isScanning) {
+            await instance.stop();
           }
-          scannerRef.current.clear();
         } catch {
-          // ignore cleanup errors
+          // ignore stop error
         }
-        scannerRef.current = null;
+        try {
+          instance.clear();
+        } catch {
+          // ignore clear error
+        }
       }
+      releaseAllVideoTracks(elementId);
     };
 
     if (active) {
       setCameraError(null);
-      lastScannedRef.current = '';
       const qr = new Html5Qrcode(elementId);
       scannerRef.current = qr;
+
       qr.start(
         { facingMode: 'environment' },
         { fps: 10, qrbox: { width: 230, height: 230 } },
         (decodedText) => {
-          if (cancelled) return;
-          if (lastScannedRef.current === decodedText) return;
-          lastScannedRef.current = decodedText;
-          onScan(decodedText);
-          stopScanner().then(() => onToggle(false));
+          if (handledScan || runIdRef.current !== currentRun) return;
+          handledScan = true;
+          // Stop camera immediately and release hardware tracks BEFORE delivering scan result
+          void hardStop().finally(() => {
+            onToggleRef.current(false);
+            onScanRef.current(decodedText);
+          });
         },
         () => {
           // ignore frame scan misses
         }
-      ).catch((err) => {
-        if (!cancelled) {
-          setCameraError(
-            err?.message ||
-              'Camera access was denied or no camera device was detected. Please allow camera permission in your browser.'
-          );
-          onToggle(false);
+      ).then(() => {
+        if (runIdRef.current !== currentRun || handledScan) {
+          void hardStop();
         }
+      }).catch((err) => {
+        if (runIdRef.current !== currentRun) {
+          void hardStop();
+          return;
+        }
+        void hardStop();
+        const rawMsg = String(err?.message || '');
+        const friendly = rawMsg.toLowerCase().includes('permission') || rawMsg.toLowerCase().includes('notallowed')
+          ? 'Camera permission was denied. Please enable camera access in your browser site settings and click Start Scanning again.'
+          : rawMsg || 'Camera device unavailable or permission denied. Check your browser settings and try again.';
+        setCameraError(friendly);
+        onToggleRef.current(false);
       });
     } else {
-      stopScanner();
+      void hardStop();
     }
 
     return () => {
-      cancelled = true;
-      stopScanner();
+      runIdRef.current += 1;
+      void hardStop();
     };
-  }, [active, onScan, onToggle]);
+  }, [active]);
 
   return (
     <div className="space-y-3">
       <div className="relative flex min-h-[280px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-slate-200 bg-slate-900 text-white">
-        <div id="campus360-qr-reader" className={active ? 'h-[300px] w-full' : 'hidden'} />
+        <div id={elementId} className={active ? 'h-[300px] w-full' : 'hidden'} />
         {!active && (
           <div className="flex flex-col items-center px-6 py-10 text-center">
             <div className="rounded-full bg-white/10 p-4">
               <Camera className="h-8 w-8 text-sky-300" />
             </div>
-            <p className="mt-4 text-sm font-semibold">Camera-Only Live QR Scanner</p>
+            <p className="mt-4 text-sm font-semibold">Camera Ready (Standby)</p>
             <p className="mt-1 max-w-xs text-xs text-slate-300">
-              Gallery image uploads are intentionally disabled to prevent selecting saved QR screenshots.
+              Camera activates only when you click <strong>{startLabel}</strong> and shuts off automatically after each scan. Gallery uploads are disabled.
             </p>
           </div>
         )}
@@ -196,11 +251,11 @@ export function QrCameraScanner({
         >
           {active ? (
             <>
-              <CameraOff className="h-4 w-4" /> Stop Camera
+              <CameraOff className="h-4 w-4" /> Cancel / Stop Camera
             </>
           ) : (
             <>
-              <Camera className="h-4 w-4" /> Start In-App Camera
+              <Camera className="h-4 w-4" /> {startLabel}
             </>
           )}
         </Button>

@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDataMode, prisma } from '../../config/prisma';
 import { demoStore } from '../../data/demoStore';
+import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
 import { AppError, ConflictError, NotFoundError } from '../../utils/errors';
+import { createNotificationsForRoles } from '../notifications/notifications.service';
 
 const router = Router();
 
@@ -26,13 +28,16 @@ const eventSchema = z.object({
 });
 
 const registerSchema = z.object({
-  userId: z.string().min(1),
+  userId: z.string().min(1).optional(),
 });
 
 router.get(
   '/',
   asyncHandler(async (req, res) => {
-    const userId = String(req.query.userId || '').trim();
+    const userId =
+      req.user?.role === 'ADMIN'
+        ? String(req.query.userId || req.user.id).trim()
+        : req.user?.id || String(req.query.userId || '').trim();
     const status = String(req.query.status || '').trim();
 
     if (getDataMode() === 'demo-fallback') {
@@ -69,6 +74,7 @@ router.get(
 
 router.post(
   '/',
+  requireRoles('ADMIN'),
   validateBody(eventSchema),
   asyncHandler(async (req, res) => {
     const payload = req.body;
@@ -92,12 +98,19 @@ router.post(
         registrationDeadline: payload.registrationDeadline ? new Date(payload.registrationDeadline) : null,
       },
     });
+    await createNotificationsForRoles(['STUDENT', 'TEACHER'], {
+      title: `New Event: ${event.title}`,
+      message: `${event.venue} · Register before deadline.`,
+      category: 'EVENT',
+      module: 'events',
+    });
     return sendSuccess(res, { ...event, registrationCount: 0, isRegistered: false }, { statusCode: 201, message: 'Event published.' });
   })
 );
 
 router.put(
   '/:id',
+  requireRoles('ADMIN'),
   validateBody(eventSchema.partial()),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
@@ -117,6 +130,7 @@ router.put(
 
 router.delete(
   '/:id',
+  requireRoles('ADMIN'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (getDataMode() === 'demo-fallback') {
@@ -133,7 +147,7 @@ router.post(
   validateBody(registerSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const { userId } = req.body;
+    const userId = req.user?.role === 'ADMIN' && req.body.userId ? req.body.userId : req.user!.id;
 
     if (getDataMode() === 'demo-fallback') {
       const event = demoStore.events.find((e) => e.id === id);
@@ -189,7 +203,10 @@ router.delete(
   '/:id/register',
   asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const userId = String(req.query.userId || req.body?.userId || '').trim();
+    const userId =
+      req.user?.role === 'ADMIN' && req.query.userId
+        ? String(req.query.userId).trim()
+        : req.user!.id;
     if (!userId) throw new AppError('userId is required.', 400);
 
     if (getDataMode() === 'demo-fallback') {

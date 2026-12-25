@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, QrCode, CheckCircle2, XCircle, ShieldCheck, Search } from 'lucide-react';
+import { Plus, QrCode, CheckCircle2, XCircle, ShieldCheck, Search, Trash2 } from 'lucide-react';
 import { useRole } from '@/context/RoleContext';
 import { api, extractErrorMessage } from '@/services/api';
 import { useToast } from '@/components/shared/Toast';
@@ -20,6 +20,11 @@ export function OutpassPage({ mode }: { mode: 'student' | 'warden' | 'admin' }) 
   const [selectedPass, setSelectedPass] = useState<OutpassItem | null>(null);
   const [rejectTarget, setRejectTarget] = useState<OutpassItem | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [revokeTarget, setRevokeTarget] = useState<OutpassItem | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<OutpassItem | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [includeArchived, setIncludeArchived] = useState(false);
   const [approveRemarks, setApproveRemarks] = useState('');
 
   const [form, setForm] = useState({
@@ -30,7 +35,7 @@ export function OutpassPage({ mode }: { mode: 'student' | 'warden' | 'admin' }) 
     remarks: '',
   });
 
-  const queryKey = ['outpasses', mode, persona?.profileId, statusFilter, search];
+  const queryKey = ['outpasses', mode, persona?.profileId, statusFilter, search, includeArchived];
   const { data, isLoading, error, refetch } = useQuery({
     queryKey,
     queryFn: async () => {
@@ -38,6 +43,7 @@ export function OutpassPage({ mode }: { mode: 'student' | 'warden' | 'admin' }) 
       if (mode === 'student' && persona?.profileId) params.set('studentProfileId', persona.profileId);
       if (statusFilter) params.set('status', statusFilter);
       if (search) params.set('search', search);
+      if (mode === 'admin' && includeArchived) params.set('includeArchived', 'true');
       return (await api.get(`/outpasses?${params.toString()}`)).data.data as OutpassItem[];
     },
   });
@@ -105,6 +111,42 @@ export function OutpassPage({ mode }: { mode: 'student' | 'warden' | 'admin' }) 
     onError: (err) => notify(extractErrorMessage(err), 'error'),
   });
 
+  const revokeMutation = useMutation({
+    mutationFn: async () => {
+      if (!revokeTarget) return;
+      return (
+        await api.post(`/admin/outpasses/${revokeTarget.id}/revoke`, {
+          reason: revokeReason,
+        })
+      ).data;
+    },
+    onSuccess: (res) => {
+      notify(res?.message || 'Outpass revoked and QR invalidated.', 'info');
+      setRevokeTarget(null);
+      setRevokeReason('');
+      queryClient.invalidateQueries({ queryKey: ['outpasses'] });
+    },
+    onError: (err) => notify(extractErrorMessage(err), 'error'),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async () => {
+      if (!deleteTarget) return;
+      return (
+        await api.delete(`/outpasses/${deleteTarget.id}`, {
+          data: { reason: deleteReason || 'Archived via UI' },
+        })
+      ).data;
+    },
+    onSuccess: (res) => {
+      notify(res?.message || 'Outpass archived safely (audit history preserved).', 'info');
+      setDeleteTarget(null);
+      setDeleteReason('');
+      queryClient.invalidateQueries({ queryKey: ['outpasses'] });
+    },
+    onError: (err) => notify(extractErrorMessage(err), 'error'),
+  });
+
   if (isLoading) return <LoadingState message="Loading outpass requests..." />;
   if (error) return <ErrorState message={extractErrorMessage(error)} onRetry={refetch} />;
 
@@ -149,6 +191,16 @@ export function OutpassPage({ mode }: { mode: 'student' | 'warden' | 'admin' }) 
             <option value="REJECTED">Rejected</option>
             <option value="CANCELLED">Cancelled</option>
           </Select>
+          {mode === 'admin' && (
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600">
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(e) => setIncludeArchived(e.target.checked)}
+              />
+              Show Archived
+            </label>
+          )}
         </div>
       </Card>
 
@@ -238,6 +290,36 @@ export function OutpassPage({ mode }: { mode: 'student' | 'warden' | 'admin' }) 
                   <Button size="sm" variant="outline" onClick={() => cancelMutation.mutate(op.id)}>
                     Cancel Request
                   </Button>
+                )}
+                {mode === 'admin' && (op.status === 'APPROVED' || op.status === 'EXITED') && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => {
+                      setRevokeTarget(op);
+                      setRevokeReason('');
+                    }}
+                  >
+                    <XCircle className="h-3.5 w-3.5" /> Revoke Pass
+                  </Button>
+                )}
+                {(mode === 'admin' || (mode === 'student' && ['PENDING', 'CANCELLED', 'REJECTED'].includes(op.status))) && !(op as any).deletedAt && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-rose-600 hover:bg-rose-50"
+                    onClick={() => {
+                      setDeleteTarget(op);
+                      setDeleteReason('');
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </Button>
+                )}
+                {(op as any).deletedAt && (
+                  <span className="rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-500">
+                    Archived
+                  </span>
                 )}
                 {mode !== 'student' && op.status === 'PENDING' && (
                   <>
@@ -352,6 +434,72 @@ export function OutpassPage({ mode }: { mode: 'student' | 'warden' | 'admin' }) 
               onClick={() => rejectMutation.mutate()}
             >
               Confirm Rejection
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Admin Revoke Modal */}
+      <Modal
+        open={Boolean(revokeTarget)}
+        onClose={() => setRevokeTarget(null)}
+        title="Revoke Outpass & Invalidate QR"
+        subtitle={revokeTarget ? `${revokeTarget.outpassCode} — Active QR will be invalidated immediately` : undefined}
+      >
+        <div className="space-y-4">
+          <div>
+            <Label>Mandatory Revocation Reason *</Label>
+            <Textarea
+              rows={3}
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+              placeholder="Explain why this approved outpass is being revoked..."
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setRevokeTarget(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              disabled={revokeReason.trim().length < 5 || revokeMutation.isPending}
+              onClick={() => revokeMutation.mutate()}
+            >
+              Confirm Revocation
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Safe Delete / Archive Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete / Archive Outpass?"
+        subtitle={
+          deleteTarget
+            ? `${deleteTarget.outpassCode} — Audit & gate verification records are safely preserved`
+            : undefined
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600">
+            This will safely archive the outpass and invalidate any active QR code while retaining approval and Security Guard verification history for auditing.
+          </p>
+          <div>
+            <Label>Reason (Optional)</Label>
+            <Input
+              value={deleteReason}
+              onChange={(e) => setDeleteReason(e.target.value)}
+              placeholder="e.g., Duplicate request or cancelled plan"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              disabled={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate()}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Confirm Archive
             </Button>
           </div>
         </div>

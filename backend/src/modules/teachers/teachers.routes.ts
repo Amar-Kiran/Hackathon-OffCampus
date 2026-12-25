@@ -5,7 +5,7 @@ import { demoStore } from '../../data/demoStore';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
-import { NotFoundError } from '../../utils/errors';
+import { NotFoundError, ForbiddenError } from '../../utils/errors';
 
 const router = Router();
 
@@ -140,6 +140,9 @@ router.put(
   validateBody(updateTeacherSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    if (req.user?.role === 'TEACHER' && req.user.teacherProfileId !== id) {
+      throw new ForbiddenError('You can only update your own teacher profile.');
+    }
     const { fullName, phone, ...profileFields } = req.body;
 
     if (getDataMode() === 'demo-fallback') {

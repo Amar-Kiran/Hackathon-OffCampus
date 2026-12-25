@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Save, Settings2, History, UserCircle2 } from 'lucide-react';
+import { Download, Save, Settings2, History } from 'lucide-react';
 import { api, extractErrorMessage } from '@/services/api';
 import { useRole } from '@/context/RoleContext';
 import { useToast } from '@/components/shared/Toast';
 import { LoadingState, PageHeader, StatCard, StatusBadge } from '@/components/shared/Common';
 import { ChangePasswordCard } from '@/components/shared/ChangePasswordCard';
+import { ProfilePictureUploader } from '@/components/shared/ProfilePictureUploader';
 import { Button, Card, Input, Label } from '@/components/ui/Primitives';
 import { formatDateTime, humanizeEnum } from '@/utils/format';
 
@@ -123,9 +124,9 @@ export function AdminProfilePage() {
     <div className="space-y-6">
       <PageHeader title="Admin Profile & Password Settings" description="Review your Super Admin identity and update your login password securely." />
       <Card className="max-w-3xl p-6">
-        <div className="flex items-center gap-4">
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-navy-900 text-white"><UserCircle2 className="h-9 w-9" /></div>
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <ProfilePictureUploader />
+          <div className="text-right">
             <h3 className="text-lg font-bold text-slate-900">{persona?.displayName}</h3>
             <p className="text-xs text-slate-500">Super Administrator · Full Platform Control</p>
             <p className="text-xs text-slate-400">{persona?.email}</p>
