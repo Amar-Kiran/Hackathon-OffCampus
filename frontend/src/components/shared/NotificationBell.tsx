@@ -52,8 +52,8 @@ export function NotificationBell() {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const items = data?.items || [];
-  const unreadCount = data?.unreadCount || 0;
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const unreadCount = typeof data?.unreadCount === 'number' ? data.unreadCount : 0;
 
   const handleOpenItem = (n: NotificationRow) => {
     if (!n.isRead) markReadMut.mutate(n.id);

@@ -19,7 +19,17 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
 }
 
 api.interceptors.response.use(
-  (res) => res,
+  (res) => {
+    // Detect accidental SPA HTML fallbacks hitting /api/* so dashboards show a clear error instead of crashing
+    const contentType = String(res.headers?.['content-type'] || '').toLowerCase();
+    const isBlob = res.config?.responseType === 'blob';
+    if (!isBlob && contentType.includes('text/html')) {
+      return Promise.reject(
+        new Error('The API returned HTML instead of JSON. Check your deployment /api routing configuration.')
+      );
+    }
+    return res;
+  },
   (err) => {
     const url = String(err?.config?.url || '');
     if (

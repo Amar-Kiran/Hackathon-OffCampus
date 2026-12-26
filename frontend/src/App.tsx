@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { getDashboardPathForRole, RoleProvider, useRole } from '@/context/RoleContext';
 import { ToastProvider } from '@/components/shared/Toast';
+import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 import { DashboardLayout } from '@/layouts/DashboardLayout';
 import { LoginPage } from '@/pages/LoginPage';
 import { StudentDashboard } from '@/modules/student/StudentDashboard';
@@ -74,10 +75,11 @@ function ProtectedPortal({ expectedRole }: { expectedRole: UserRole }) {
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <RoleProvider>
-        <ToastProvider>
-          <BrowserRouter>
+    <ErrorBoundary scope="Application">
+      <QueryClientProvider client={queryClient}>
+        <RoleProvider>
+          <ToastProvider>
+            <BrowserRouter>
             <Routes>
               {/* Login is the mandatory application entry point */}
               <Route path="/" element={<LoginEntry />} />
@@ -167,5 +169,6 @@ export default function App() {
         </ToastProvider>
       </RoleProvider>
     </QueryClientProvider>
+    </ErrorBoundary>
   );
 }

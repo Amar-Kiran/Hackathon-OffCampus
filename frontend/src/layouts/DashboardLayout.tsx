@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   LayoutDashboard,
@@ -38,6 +38,7 @@ import {
 import { useRole } from '@/context/RoleContext';
 import { api } from '@/services/api';
 import { NotificationBell } from '@/components/shared/NotificationBell';
+import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 import { HealthInfo, UserRole } from '@/types';
 import { cn } from '@/utils/cn';
 import { getInitials } from '@/utils/format';
@@ -216,11 +217,11 @@ export function DashboardLayout() {
   });
 
   if (!role || !persona) {
-    return null;
+    return <Navigate to="/login" replace />;
   }
 
-  const navItems = ROLE_NAV[role];
-  const roleBadge = ROLE_LABELS[role];
+  const navItems = ROLE_NAV[role] || [];
+  const roleBadge = ROLE_LABELS[role] || { label: String(role), color: 'bg-slate-100 text-slate-800 border-slate-200' };
   const isFallbackMode = healthQuery.data?.dataMode === 'demo-fallback';
 
   const handleLogout = async () => {
@@ -444,7 +445,9 @@ export function DashboardLayout() {
         )}
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 p-4 sm:p-6">
-          <Outlet />
+          <ErrorBoundary scope="Portal">
+            <Outlet />
+          </ErrorBoundary>
         </main>
       </div>
     </div>

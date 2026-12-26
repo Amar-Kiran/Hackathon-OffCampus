@@ -44,20 +44,28 @@ app.use(
 
 const allowedOrigins = getAllowedOrigins();
 app.use(
-  cors({
-    origin: (origin, cb) => {
-      if (
-        !origin ||
-        allowedOrigins.includes('*') ||
-        allowedOrigins.includes(origin) ||
-        env.NODE_ENV === 'development'
-      ) {
-        cb(null, true);
-        return;
+  cors((req, cb) => {
+    const origin = req.header('origin');
+    const host = (req.header('x-forwarded-host') || req.header('host') || '').split(',')[0].trim();
+    let isSameOrigin = false;
+    if (origin && host) {
+      try {
+        isSameOrigin = new URL(origin).host === host;
+      } catch {
+        isSameOrigin = false;
       }
-      cb(new Error(`Origin ${origin} not allowed by CORS`));
-    },
-    credentials: true,
+    }
+    if (
+      !origin ||
+      isSameOrigin ||
+      allowedOrigins.includes('*') ||
+      allowedOrigins.includes(origin) ||
+      env.NODE_ENV === 'development'
+    ) {
+      cb(null, { origin: true, credentials: true });
+      return;
+    }
+    cb(new AppError(`Origin ${origin} not allowed by CORS`, 403));
   })
 );
 

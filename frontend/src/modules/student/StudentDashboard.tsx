@@ -35,9 +35,20 @@ export function StudentDashboard() {
   });
 
   if (isLoading) return <LoadingState message="Loading student dashboard..." />;
-  if (error || !data) return <ErrorState message={extractErrorMessage(error)} onRetry={refetch} />;
+  if (error || !data || !data.student || !data.attendance || !data.outpassSummary || !data.complaintSummary) {
+    return <ErrorState message={extractErrorMessage(error, 'Received unexpected student dashboard data from server.')} onRetry={refetch} />;
+  }
 
-  const { student, dashboardContent, attendance, outpassSummary, complaintSummary, upcomingEvents, announcements, upcomingExams } = data;
+  const {
+    student,
+    dashboardContent,
+    attendance,
+    outpassSummary,
+    complaintSummary,
+    upcomingEvents = [],
+    announcements = [],
+    upcomingExams = [],
+  } = data;
 
   return (
     <div className="space-y-6">

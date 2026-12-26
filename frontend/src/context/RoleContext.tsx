@@ -30,6 +30,14 @@ interface AuthUserResponse {
   profileLabel: string;
 }
 
+const VALID_ROLES: UserRole[] = ['STUDENT', 'TEACHER', 'ADMIN', 'WARDEN', 'SECURITY_GUARD'];
+
+function isValidAuthUser(u: unknown): u is AuthUserResponse {
+  if (!u || typeof u !== 'object') return false;
+  const rec = u as Record<string, unknown>;
+  return typeof rec.id === 'string' && typeof rec.role === 'string' && VALID_ROLES.includes(rec.role as UserRole);
+}
+
 export function getDashboardPathForRole(role: UserRole): string {
   switch (role) {
     case 'STUDENT':
@@ -42,6 +50,8 @@ export function getDashboardPathForRole(role: UserRole): string {
       return '/warden';
     case 'SECURITY_GUARD':
       return '/security-guard';
+    default:
+      return '/login';
   }
 }
 
@@ -88,8 +98,8 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
   const refreshUser = useCallback(async () => {
     try {
       const res = await api.get('/auth/me');
-      const user = res.data.data?.user as AuthUserResponse | undefined;
-      if (user) {
+      const user = res.data?.data?.user;
+      if (isValidAuthUser(user)) {
         const p = toPersona(user);
         setPersona(p);
         setDemoApiHeaders(p.role, p.userId);
@@ -111,7 +121,10 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (email: string, password: string): Promise<ActivePersona> => {
     const res = await api.post('/auth/login', { email, password });
-    const user = res.data.data?.user as AuthUserResponse;
+    const user = res.data?.data?.user;
+    if (!isValidAuthUser(user)) {
+      throw new Error('Unexpected login response from server. Please check API deployment configuration.');
+    }
     const p = toPersona(user);
     setPersona(p);
     setDemoApiHeaders(p.role, p.userId);

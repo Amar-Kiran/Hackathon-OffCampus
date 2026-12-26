@@ -37,9 +37,18 @@ export function AdminDashboard() {
   });
 
   if (isLoading) return <LoadingState message="Loading administration overview..." />;
-  if (error || !data) return <ErrorState message={extractErrorMessage(error)} onRetry={refetch} />;
+  if (error || !data || !data.stats) {
+    return <ErrorState message={extractErrorMessage(error, 'Received unexpected admin overview data from server.')} onRetry={refetch} />;
+  }
 
-  const { stats, dashboardContent, attendanceBreakdown, complaintsByCategory, recentAnnouncements, lowAttendanceStudents } = data;
+  const {
+    stats,
+    dashboardContent,
+    attendanceBreakdown = [],
+    complaintsByCategory = [],
+    recentAnnouncements = [],
+    lowAttendanceStudents = [],
+  } = data;
 
   return (
     <div className="space-y-6">

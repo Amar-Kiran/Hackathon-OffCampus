@@ -14,9 +14,11 @@ export function WardenDashboard() {
   });
 
   if (isLoading) return <LoadingState message="Loading warden dashboard..." />;
-  if (error || !data) return <ErrorState message={extractErrorMessage(error)} onRetry={refetch} />;
+  if (error || !data || !data.stats) {
+    return <ErrorState message={extractErrorMessage(error, 'Received unexpected warden dashboard data from server.')} onRetry={refetch} />;
+  }
 
-  const { stats, dashboardContent, pendingRequests, hostelComplaints } = data;
+  const { stats, dashboardContent, pendingRequests = [], hostelComplaints = [] } = data;
 
   return (
     <div className="space-y-6">

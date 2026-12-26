@@ -18,9 +18,12 @@ export function TeacherDashboard() {
   });
 
   if (isLoading) return <LoadingState message="Loading faculty dashboard..." />;
-  if (error || !data) return <ErrorState message={extractErrorMessage(error)} onRetry={refetch} />;
+  if (error || !data || !data.teacher || !data.stats) {
+    return <ErrorState message={extractErrorMessage(error, 'Received unexpected faculty dashboard data from server.')} onRetry={refetch} />;
+  }
 
-  const { teacher, dashboardContent, stats, recentSessions, announcements, events } = data;
+  const { teacher, dashboardContent, stats, recentSessions = [], announcements = [], events = [] } = data;
+  const assignments = Array.isArray(teacher.assignments) ? teacher.assignments : [];
 
   return (
     <div className="space-y-6">
@@ -56,7 +59,7 @@ export function TeacherDashboard() {
             </Link>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
-            {teacher.assignments.map((a: any) => (
+            {assignments.map((a: any) => (
               <div key={a.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                 <span className="rounded-md bg-navy-900 px-2 py-0.5 text-[11px] font-bold text-white">
                   {a.subject?.code}

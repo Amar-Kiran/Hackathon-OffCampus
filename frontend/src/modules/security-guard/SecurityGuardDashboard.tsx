@@ -29,9 +29,11 @@ export function SecurityGuardDashboard() {
   });
 
   if (isLoading) return <LoadingState message="Loading gate security dashboard..." />;
-  if (error || !data) return <ErrorState message={extractErrorMessage(error)} onRetry={refetch} />;
+  if (error || !data || !data.stats) {
+    return <ErrorState message={extractErrorMessage(error, 'Received unexpected security dashboard data from server.')} onRetry={refetch} />;
+  }
 
-  const { guard, dashboardContent, stats, recentActivity } = data;
+  const { guard, dashboardContent, stats, recentActivity = [] } = data;
 
   return (
     <div className="space-y-6">
