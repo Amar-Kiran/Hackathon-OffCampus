@@ -1,37 +1,134 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Save, Settings2, History } from 'lucide-react';
+import { Download, Save, Settings2, History, FileSpreadsheet, FileText } from 'lucide-react';
 import { api, extractErrorMessage } from '@/services/api';
 import { useRole } from '@/context/RoleContext';
 import { useToast } from '@/components/shared/Toast';
 import { LoadingState, PageHeader, StatCard, StatusBadge } from '@/components/shared/Common';
 import { ChangePasswordCard } from '@/components/shared/ChangePasswordCard';
 import { ProfilePictureUploader } from '@/components/shared/ProfilePictureUploader';
-import { Button, Card, Input, Label } from '@/components/ui/Primitives';
+import { Button, Card, Input, Label, Select } from '@/components/ui/Primitives';
 import { formatDateTime, humanizeEnum } from '@/utils/format';
 
+const EXPORT_MODULES: Array<{ key: string; label: string; group: string; description: string }> = [
+  { key: 'students', label: 'Students', group: 'Users', description: 'Student profiles, IDs, departments, classes & hostels' },
+  { key: 'teachers', label: 'Teachers', group: 'Users', description: 'Faculty directory, designations & assigned subjects' },
+  { key: 'wardens', label: 'Wardens', group: 'Users', description: 'Hostel warden accounts & activity status' },
+  { key: 'security-guards', label: 'Security Guards', group: 'Users', description: 'Gate guards, badges, shifts & verification totals' },
+  { key: 'departments', label: 'Departments', group: 'Academics', description: 'Active departments with headcount summaries' },
+  { key: 'classes', label: 'Classes', group: 'Academics', description: 'Classes, years, semesters & section lists' },
+  { key: 'sections', label: 'Sections', group: 'Academics', description: 'Classroom sections, rooms & enrollments' },
+  { key: 'subjects', label: 'Subjects', group: 'Academics', description: 'Subject catalog & assigned faculty' },
+  { key: 'student-attendance', label: 'Student Attendance', group: 'Attendance', description: 'Session-level student attendance logs & sources' },
+  { key: 'attendance-reports', label: 'Attendance Reports', group: 'Attendance', description: 'Per-student summary percentages & shortage flags' },
+  { key: 'outpass-records', label: 'Outpass Records', group: 'Operations', description: 'Full outpass lifecycle, gates, exit/return timestamps' },
+  { key: 'complaints', label: 'Complaints', group: 'Operations', description: 'Campus & hostel complaints with resolution status' },
+  { key: 'events', label: 'Events', group: 'Operations', description: 'Published events, venues, capacity & registrations' },
+  { key: 'event-registrations', label: 'Event Registrations', group: 'Operations', description: 'Individual participant registrations across events' },
+  { key: 'marks', label: 'Marks', group: 'Records', description: 'Student examination scores, grades & remarks' },
+  { key: 'exam-schedules', label: 'Examination Schedules', group: 'Records', description: 'Published & draft exam timetables' },
+];
+
 export function AdminReportsPage() {
+  const { notify } = useToast();
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [deptFilter, setDeptFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
+
   const q = useQuery({ queryKey: ['admin-reports'], queryFn: async () => (await api.get('/admin/reports')).data.data });
+  const deptsQ = useQuery({ queryKey: ['departments'], queryFn: async () => (await api.get('/admin/departments')).data.data });
+
+  const downloadDataset = async (dataset: string, format: 'csv' | 'xlsx' | 'pdf') => {
+    setDownloadingKey(`${dataset}:${format}`);
+    try {
+      const params = new URLSearchParams({ format });
+      if (deptFilter) params.set('departmentId', deptFilter);
+      if (statusFilter) params.set('status', statusFilter);
+      if (searchFilter.trim()) params.set('search', searchFilter.trim());
+      const res = await api.get(`/admin/exports/${dataset}?${params.toString()}`, { responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `campus360-${dataset}.${format}`;
+      a.click();
+      URL.revokeObjectURL(blobUrl);
+      notify(`Downloaded ${dataset} report (${format.toUpperCase()}).`, 'success');
+    } catch (err) {
+      notify(extractErrorMessage(err, `Failed to export ${dataset}.`), 'error');
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
+
   if (q.isLoading) return <LoadingState message="Loading platform analytics..." />;
   const { counts, outpassesByStatus, complaintsByStatus } = q.data || { counts: {}, outpassesByStatus: {}, complaintsByStatus: {} };
 
-  const exportSummary = () => {
-    const rows = Object.entries(counts).map(([k, v]) => `${k},${v}`);
-    const blob = new Blob([`Metric,Count\n${rows.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = 'campus360-platform-report.csv'; a.click();
-    URL.revokeObjectURL(url);
-  };
-
   return (
     <div className="space-y-6">
-      <PageHeader title="Reports and Analytics" description="Cross-module operational totals and exportable CSV summaries." actions={<Button variant="outline" onClick={exportSummary}><Download className="h-4 w-4" /> Export CSV Summary</Button>} />
+      <PageHeader
+        title="Reports & Analytics"
+        description="Real-time operational totals and individual downloadable exports (CSV, Excel, PDF) for all 16 platform datasets."
+      />
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {Object.entries(counts).map(([key, val]) => (
-          <StatCard key={key} label={humanizeEnum(key)} value={String(val)} icon={Download} tone="navy" />
+          <StatCard key={key} label={key.replace(/([A-Z])/g, ' $1').trim()} value={String(val)} icon={Download} tone="navy" />
         ))}
       </div>
+
+      {/* Filters applied to downloads */}
+      <Card className="p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[200px] flex-1">
+            <Label>Search Filter (applies to supported exports)</Label>
+            <Input value={searchFilter} onChange={(e) => setSearchFilter(e.target.value)} placeholder="Name, ID, email, or code..." />
+          </div>
+          <div className="w-52">
+            <Label>Department Filter</Label>
+            <Select value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+              <option value="">All Departments</option>
+              {(deptsQ.data || []).map((d: any) => (
+                <option key={d.id} value={d.id}>{d.name} ({d.code})</option>
+              ))}
+            </Select>
+          </div>
+          <div className="w-44">
+            <Label>Status Filter</Label>
+            <Input value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} placeholder="e.g. APPROVED" />
+          </div>
+        </div>
+      </Card>
+
+      {/* All 16 Exportable Datasets */}
+      <Card className="p-5">
+        <h3 className="mb-4 text-base font-bold text-slate-900">Downloadable Platform Datasets (16 Modules)</h3>
+        <div className="grid gap-3 md:grid-cols-2">
+          {EXPORT_MODULES.map((m) => (
+            <div key={m.key} className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-center">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="rounded bg-navy-900 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">{m.group}</span>
+                  <h4 className="text-sm font-bold text-slate-900">{m.label}</h4>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">{m.description}</p>
+              </div>
+              <div className="flex shrink-0 gap-1.5">
+                <Button size="sm" variant="outline" disabled={downloadingKey !== null} onClick={() => downloadDataset(m.key, 'csv')}>
+                  <Download className="h-3 w-3" /> {downloadingKey === `${m.key}:csv` ? '...' : 'CSV'}
+                </Button>
+                <Button size="sm" variant="outline" disabled={downloadingKey !== null} onClick={() => downloadDataset(m.key, 'xlsx')}>
+                  <FileSpreadsheet className="h-3 w-3" /> {downloadingKey === `${m.key}:xlsx` ? '...' : 'Excel'}
+                </Button>
+                <Button size="sm" variant="outline" disabled={downloadingKey !== null} onClick={() => downloadDataset(m.key, 'pdf')}>
+                  <FileText className="h-3 w-3" /> {downloadingKey === `${m.key}:pdf` ? '...' : 'PDF'}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Card>
+
       <div className="grid gap-6 md:grid-cols-2">
         <Card className="p-5">
           <h3 className="mb-3 text-base font-bold text-slate-900">Outpasses by Status</h3>
@@ -92,14 +189,14 @@ export function AdminSettingsPage() {
 
   const saveMut = useMutation({
     mutationFn: async () => (await api.put('/admin/settings', { settings: rows })).data,
-    onSuccess: (res) => { notify(res.message || 'Settings saved!', 'success'); qc.invalidateQueries({ queryKey: ['admin-settings'] }); },
+    onSuccess: (res) => { notify(res.message || 'Settings saved!', 'success'); qc.invalidateQueries({ queryKey: ['admin-settings'] }); qc.invalidateQueries({ queryKey: ['outpass-policy'] }); },
     onError: (e) => notify(extractErrorMessage(e), 'error'),
   });
 
   if (q.isLoading) return <LoadingState message="Loading platform settings..." />;
   return (
     <div className="space-y-6">
-      <PageHeader title="Platform Settings" description="Configure institution branding, academic year, attendance thresholds, outpass rules, and contact information." actions={<Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}><Save className="h-4 w-4" /> Save All Settings</Button>} />
+      <PageHeader title="Platform Settings" description="Configure institution branding, timezone, attendance thresholds, QR validity seconds, outpass rules, and contact information." actions={<Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}><Save className="h-4 w-4" /> Save All Settings</Button>} />
       <Card className="p-6">
         <div className="grid gap-4 md:grid-cols-2">
           {rows.map((s, idx) => (

@@ -283,7 +283,12 @@ router.post(
       return sendSuccess(res, item, { statusCode: 201, message: `${req.body.type === 'LOST' ? 'Lost' : 'Found'} item report submitted.` });
     }
     const item = await prisma.lostFoundItem.create({
-      data: { ...req.body, itemDate: new Date(req.body.itemDate), status: 'OPEN' },
+      data: {
+        ...req.body,
+        reportedById: req.user?.id || req.body.reportedById || null,
+        itemDate: new Date(req.body.itemDate),
+        status: 'OPEN',
+      },
     });
     return sendSuccess(res, item, { statusCode: 201, message: 'Report submitted.' });
   })

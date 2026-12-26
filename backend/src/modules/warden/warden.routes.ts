@@ -20,8 +20,9 @@ router.get(
         }))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
+      // Strictly HOSTEL category complaints only
       const hostelComplaints = demoStore.complaints
-        .filter((c) => c.category === 'HOSTEL' || c.location.toLowerCase().includes('hostel'))
+        .filter((c) => c.category === 'HOSTEL')
         .map((c) => ({
           ...c,
           student: demoStore.hydrateStudent(
@@ -41,37 +42,26 @@ router.get(
         pendingRequests: outpasses.filter((o) => o.status === 'PENDING'),
         recentOutpasses: outpasses.slice(0, 8),
         hostelComplaints,
-        announcements: demoStore.announcements
-          .filter((a) => !a.targetRoles?.length || a.targetRoles.includes('WARDEN'))
-          .slice(0, 5),
       });
     }
 
-    const [outpasses, hostelComplaints, announcements, dashboardContent] = await Promise.all([
+    const [outpasses, hostelComplaints, dashboardContent] = await Promise.all([
       prisma.outpassRequest.findMany({
+        where: { deletedAt: null },
         include: {
           studentProfile: { include: { user: true, department: true } },
           approvals: { include: { approver: true } },
         },
         orderBy: { createdAt: 'desc' },
       }),
+      // Strictly HOSTEL category complaints only
       prisma.complaint.findMany({
-        where: {
-          OR: [
-            { category: 'HOSTEL' },
-            { location: { contains: 'hostel', mode: 'insensitive' } },
-          ],
-        },
+        where: { category: 'HOSTEL' },
         include: {
           studentProfile: { include: { user: true, department: true } },
           updates: { orderBy: { createdAt: 'asc' } },
         },
         orderBy: { submittedAt: 'desc' },
-      }),
-      prisma.announcement.findMany({
-        where: { OR: [{ targetRoles: { isEmpty: true } }, { targetRoles: { has: 'WARDEN' } }] },
-        orderBy: { publishedAt: 'desc' },
-        take: 5,
       }),
       prisma.dashboardContent.findUnique({ where: { key: 'main' } }),
     ]);
@@ -89,7 +79,6 @@ router.get(
         .map((o) => ({ ...o, student: o.studentProfile })),
       recentOutpasses: outpasses.slice(0, 8).map((o) => ({ ...o, student: o.studentProfile })),
       hostelComplaints: hostelComplaints.map((c) => ({ ...c, student: c.studentProfile })),
-      announcements,
     });
   })
 );

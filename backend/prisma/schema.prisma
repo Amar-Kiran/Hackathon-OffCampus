@@ -33,9 +33,41 @@ enum OutpassVerificationResult {
   EXPIRED
   CANCELLED
   REJECTED
+  REVOKED
+  EARLY_EXIT
+  LATE_RETURN
   ALREADY_EXITED
   ALREADY_RETURNED
   NO_EXIT_FOUND
+  MANUAL_VERIFIED
+  RATE_LIMITED
+}
+
+enum OutpassQrStage {
+  OUT_SCAN
+  IN_SCAN
+}
+
+enum OutpassVerificationMethod {
+  QR
+  MANUAL
+  ASSISTED_RETURN
+  ADMIN_CORRECTION
+}
+
+enum OutpassExceptionType {
+  NO_SMARTPHONE
+  DEAD_BATTERY
+  LOST_PHONE
+  MEDICAL_EMERGENCY
+  WARDEN_UNAVAILABLE
+  ALTERNATIVE_GATE
+  QR_UNREADABLE
+  FORGOT_EXIT_CONFIRM
+  FORGOT_RETURN_CONFIRM
+  LATE_RETURN
+  ASSISTED_RETURN
+  OTHER
 }
 
 enum AttendanceSessionStatus {
@@ -105,11 +137,14 @@ enum RegistrationStatus {
 
 enum AnnouncementCategory {
   GENERAL
+  CLASS
   ACADEMIC
   EXAMINATION
   DEPARTMENT
   HOSTEL
   PLACEMENT
+  INTERNSHIP
+  WORKSHOP
   EMERGENCY
 }
 
@@ -135,24 +170,30 @@ enum LostFoundStatus {
 // ---------------------------------------------------------------------------
 
 model Department {
-  id          String   @id @default(cuid())
-  code        String   @unique
-  name        String   @unique
-  description String?
-  building    String?
-  headName    String?
-  email       String?
-  phone       String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String    @id @default(cuid())
+  code         String    @unique
+  name         String    @unique
+  originalCode String?
+  originalName String?
+  isArchived   Boolean   @default(false)
+  archivedAt   DateTime?
+  description  String?
+  building     String?
+  headName     String?
+  email        String?
+  phone        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
-  students    StudentProfile[]
-  teachers    TeacherProfile[]
-  classes     Class[]
-  subjects    Subject[]
-  assignments ComplaintAssignment[]
+  students      StudentProfile[]
+  teachers      TeacherProfile[]
+  classes       Class[]
+  subjects      Subject[]
+  assignments   ComplaintAssignment[]
   examSchedules ExamSchedule[]
   announcements Announcement[]
+
+  @@index([isArchived])
 }
 
 model User {
@@ -189,38 +230,46 @@ model User {
 }
 
 model Class {
-  id           String   @id @default(cuid())
+  id           String     @id @default(cuid())
   name         String
+  originalName String?
+  isArchived   Boolean    @default(false)
+  archivedAt   DateTime?
   year         Int
   semester     Int
   departmentId String
   department   Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
 
-  sections     Section[]
-  subjects     Subject[]
-  enrollments  StudentEnrollment[]
+  sections      Section[]
+  subjects      Subject[]
+  enrollments   StudentEnrollment[]
   examSchedules ExamSchedule[]
 
   @@unique([name, departmentId])
   @@index([departmentId])
+  @@index([isArchived])
 }
 
 model Section {
-  id        String   @id @default(cuid())
-  name      String
-  classId   String
-  class     Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
-  room      String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id           String    @id @default(cuid())
+  name         String
+  originalName String?
+  isArchived   Boolean   @default(false)
+  archivedAt   DateTime?
+  classId      String
+  class        Class     @relation(fields: [classId], references: [id], onDelete: Cascade)
+  room         String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   enrollments StudentEnrollment[]
   assignments TeacherAssignment[]
   sessions    AttendanceSession[]
 
   @@unique([classId, name])
+  @@index([isArchived])
 }
 
 model Subject {
@@ -357,11 +406,12 @@ model AttendanceSession {
   subject          Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
   sectionId        String
   section          Section  @relation(fields: [sectionId], references: [id], onDelete: Restrict)
-  lectureTopic     String?
-  lectureDate      DateTime @default(now())
-  startedAt        DateTime @default(now())
-  closedAt         DateTime?
-  status           AttendanceSessionStatus @default(ACTIVE)
+  lectureTopic      String?
+  lectureDate       DateTime @default(now())
+  startedAt         DateTime @default(now())
+  closedAt          DateTime?
+  qrValiditySeconds Int?
+  status            AttendanceSessionStatus @default(ACTIVE)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -438,44 +488,74 @@ model AttendanceCorrectionAudit {
 // ---------------------------------------------------------------------------
 
 model OutpassRequest {
-  id                 String   @id @default(cuid())
-  outpassCode        String   @unique
-  studentProfileId   String
-  studentProfile     StudentProfile @relation(fields: [studentProfileId], references: [id], onDelete: Cascade)
-  reason             String
-  destination        String
-  departureAt        DateTime
-  expectedReturnAt   DateTime
-  exitedAt           DateTime?
-  returnedAt         DateTime?
-  actualReturnAt     DateTime?
-  remarks            String?
-  status             OutpassStatus @default(PENDING)
+  id                    String   @id @default(cuid())
+  outpassCode           String   @unique
+  studentProfileId      String
+  studentProfile        StudentProfile @relation(fields: [studentProfileId], references: [id], onDelete: Cascade)
+  reason                String
+  destination           String
+  departureAt           DateTime
+  expectedReturnAt      DateTime
+  exitedAt              DateTime?
+  returnedAt            DateTime?
+  actualReturnAt        DateTime?
+  remarks               String?
+  status                OutpassStatus @default(PENDING)
   // Legacy single token (kept nullable for backwards compatibility)
-  verificationToken  String?  @unique
+  verificationToken     String?  @unique
   // Two-stage one-time QR tokens: OUT-SCAN (exit) then IN-SCAN (return)
-  exitTokenHash      String?  @unique
-  exitTokenEnc       String?
-  exitTokenUsedAt    DateTime?
-  exitVerifiedAt     DateTime?
-  exitVerifiedById   String?
-  returnTokenHash    String?  @unique
-  returnTokenEnc     String?
-  returnTokenUsedAt  DateTime?
-  returnVerifiedAt   DateTime?
-  returnVerifiedById String?
+  exitTokenHash         String?  @unique
+  exitTokenEnc          String?
+  exitTokenUsedAt       DateTime?
+  exitVerifiedAt        DateTime?
+  exitVerifiedById      String?
+  returnTokenHash       String?  @unique
+  returnTokenEnc        String?
+  returnTokenUsedAt     DateTime?
+  returnVerifiedAt      DateTime?
+  returnVerifiedById    String?
+  // Emergency, alternate approval, overdue & late-return tracking
+  isEmergency           Boolean  @default(false)
+  emergencyReason       String?
+  alternateApproverId   String?
+  isOverdue             Boolean  @default(false)
+  overdueSince          DateTime?
+  overdueAlertedAt      DateTime?
+  isLateReturn          Boolean  @default(false)
+  lateMinutes           Int?
+  exitGate              String?
+  returnGate            String?
+  exitMethod            OutpassVerificationMethod?
+  returnMethod          OutpassVerificationMethod?
+  requestIdempotencyKey String?  @unique
+  version               Int      @default(1)
+  reapprovalRequired    Boolean  @default(false)
+  revokedAt             DateTime?
+  revokedById           String?
+  revokeReason          String?
+  investigationRemarks  String?
   // Soft deletion / archival (preserves approvals & gate verification audit trail)
-  deletedAt          DateTime?
-  deletedById        String?
-  deleteReason       String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  deletedAt             DateTime?
+  deletedById           String?
+  deleteReason          String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
 
   approvals     OutpassApproval[]
+  qrTokens      OutpassQRToken[]
   verifications OutpassVerification[]
+  statusHistory OutpassStatusHistory[]
+  auditLogs     OutpassAuditLog[]
+  exceptions    OutpassException[]
+  corrections   OutpassCorrection[]
 
   @@index([studentProfileId])
   @@index([status])
+  @@index([isOverdue])
+  @@index([isEmergency])
+  @@index([departureAt])
+  @@index([expectedReturnAt])
+  @@index([deletedAt])
 }
 
 model OutpassApproval {
@@ -485,10 +565,30 @@ model OutpassApproval {
   approverUserId   String
   approver         User     @relation(fields: [approverUserId], references: [id], onDelete: Restrict)
   decision         OutpassStatus
+  isEmergency      Boolean  @default(false)
+  isAlternate      Boolean  @default(false)
   remarks          String?
   decidedAt        DateTime @default(now())
 
   @@index([outpassRequestId])
+}
+
+model OutpassQRToken {
+  id               String         @id @default(cuid())
+  outpassRequestId String
+  outpassRequest   OutpassRequest @relation(fields: [outpassRequestId], references: [id], onDelete: Cascade)
+  stage            OutpassQrStage
+  tokenHash        String         @unique
+  tokenEnc         String?
+  issuedById       String?
+  expiresAt        DateTime?
+  usedAt           DateTime?
+  revokedAt        DateTime?
+  revokeReason     String?
+  createdAt        DateTime       @default(now())
+
+  @@index([outpassRequestId, stage])
+  @@index([revokedAt])
 }
 
 model OutpassVerification {
@@ -503,6 +603,12 @@ model OutpassVerification {
   verifiedBy             User                      @relation(fields: [verifiedByUserId], references: [id], onDelete: Restrict)
   verificationType       OutpassVerificationType   @default(EXIT)
   verificationStatus     OutpassVerificationResult @default(VALID)
+  verificationMethod     OutpassVerificationMethod @default(QR)
+  gateLocation           String?
+  identityChecked        Boolean                   @default(true)
+  exceptionReason        String?
+  lateMinutes            Int?
+  idempotencyKey         String?                   @unique
   notes                  String?
   verifiedAt             DateTime                  @default(now())
   createdAt              DateTime                  @default(now())
@@ -510,7 +616,75 @@ model OutpassVerification {
   @@index([outpassRequestId, verificationType])
   @@index([studentProfileId])
   @@index([securityGuardProfileId])
+  @@index([verificationStatus])
   @@index([verifiedAt])
+}
+
+model OutpassStatusHistory {
+  id               String         @id @default(cuid())
+  outpassRequestId String
+  outpassRequest   OutpassRequest @relation(fields: [outpassRequestId], references: [id], onDelete: Cascade)
+  previousStatus   OutpassStatus?
+  newStatus        OutpassStatus
+  changedById      String?
+  changedByRole    String?
+  reason           String?
+  metadata         String?
+  createdAt        DateTime       @default(now())
+
+  @@index([outpassRequestId, createdAt])
+}
+
+model OutpassAuditLog {
+  id                 String         @id @default(cuid())
+  outpassRequestId   String
+  outpassRequest     OutpassRequest @relation(fields: [outpassRequestId], references: [id], onDelete: Cascade)
+  action             String
+  previousState      String?
+  newState           String?
+  actorUserId        String?
+  actorRole          String?
+  reason             String?
+  verificationMethod String?
+  metadata           String?
+  createdAt          DateTime       @default(now())
+
+  @@index([outpassRequestId, createdAt])
+  @@index([action])
+}
+
+model OutpassException {
+  id               String               @id @default(cuid())
+  outpassRequestId String
+  outpassRequest   OutpassRequest       @relation(fields: [outpassRequestId], references: [id], onDelete: Cascade)
+  exceptionType    OutpassExceptionType
+  reason           String
+  notes            String?
+  reportedById     String?
+  reportedByRole   String?
+  resolvedAt       DateTime?
+  resolvedById     String?
+  resolutionNotes  String?
+  createdAt        DateTime             @default(now())
+
+  @@index([outpassRequestId])
+  @@index([exceptionType])
+}
+
+model OutpassCorrection {
+  id                   String         @id @default(cuid())
+  outpassRequestId     String
+  outpassRequest       OutpassRequest @relation(fields: [outpassRequestId], references: [id], onDelete: Cascade)
+  targetVerificationId String?
+  correctionType       String
+  previousValue        String?
+  newValue             String
+  reason               String
+  requestedById        String?
+  approvedById         String?
+  createdAt            DateTime       @default(now())
+
+  @@index([outpassRequestId])
 }
 
 // ---------------------------------------------------------------------------
@@ -610,13 +784,20 @@ model Event {
 }
 
 model EventRegistration {
-  id           String   @id @default(cuid())
-  eventId      String
-  event        Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  status       RegistrationStatus @default(REGISTERED)
-  registeredAt DateTime @default(now())
+  id              String             @id @default(cuid())
+  eventId         String
+  event           Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  participantName String?
+  studentIdCode   String?
+  department      String?
+  year            String?
+  email           String?
+  phone           String?
+  notes           String?
+  status          RegistrationStatus @default(REGISTERED)
+  registeredAt    DateTime           @default(now())
 
   // Duplicate event registration prevention
   @@unique([eventId, userId])
@@ -624,19 +805,22 @@ model EventRegistration {
 }
 
 model Announcement {
-  id              String   @id @default(cuid())
+  id              String               @id @default(cuid())
   title           String
   description     String
   category        AnnouncementCategory @default(GENERAL)
   priority        AnnouncementPriority @default(NORMAL)
   departmentId    String?
-  department      Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  department      Department?          @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  targetClassIds  String[]             @default([])
+  relevantDate    DateTime?
+  externalLink    String?
   issuingBody     String
   createdById     String?
   targetRoles     UserRole[]
-  publishedAt     DateTime @default(now())
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  publishedAt     DateTime             @default(now())
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
 
   attachments AnnouncementAttachment[]
 
@@ -910,17 +1094,20 @@ model MarksAuditLog {
 }
 
 model Notification {
-  id        String    @id @default(cuid())
-  userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  title     String
-  message   String
-  category  String    @default("GENERAL")
-  linkPath  String?
-  isRead    Boolean   @default(false)
-  readAt    DateTime?
-  createdAt DateTime  @default(now())
+  id               String    @id @default(cuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title            String
+  message          String
+  category         String    @default("GENERAL")
+  linkPath         String?
+  outpassRequestId String?
+  dedupeKey        String?   @unique
+  isRead           Boolean   @default(false)
+  readAt           DateTime?
+  createdAt        DateTime  @default(now())
 
   @@index([userId, isRead])
+  @@index([outpassRequestId])
   @@index([createdAt])
 }

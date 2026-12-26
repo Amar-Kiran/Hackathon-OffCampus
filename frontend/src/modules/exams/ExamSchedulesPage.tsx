@@ -22,6 +22,7 @@ export function ExamSchedulesPage({ canManage = false }: { canManage?: boolean }
     endTime: '12:30',
     venue: 'Main Auditorium - Hall A',
     instructions: 'Carry student ID card.',
+    isPublished: true,
   });
 
   const schedulesQuery = useQuery({
@@ -35,10 +36,20 @@ export function ExamSchedulesPage({ canManage = false }: { canManage?: boolean }
   const subjectsQuery = useQuery({ queryKey: ['subjects'], queryFn: async () => (await api.get('/admin/subjects')).data.data, enabled: canManage });
 
   const createMutation = useMutation({
-    mutationFn: async () => (await api.post('/exam-schedules', { ...form, isPublished: true })).data,
-    onSuccess: () => {
-      notify('Exam schedule published!', 'success');
+    mutationFn: async () => (await api.post('/exam-schedules', form)).data,
+    onSuccess: (res) => {
+      notify(res.message || 'Exam schedule saved!', 'success');
       setCreateOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['exam-schedules'] });
+    },
+    onError: (err) => notify(extractErrorMessage(err), 'error'),
+  });
+
+  const togglePublishMutation = useMutation({
+    mutationFn: async ({ id, isPublished }: { id: string; isPublished: boolean }) =>
+      (await api.patch(`/exam-schedules/${id}`, { isPublished })).data,
+    onSuccess: (_res, vars) => {
+      notify(vars.isPublished ? 'Exam schedule published!' : 'Exam schedule moved to Draft (hidden from students).', 'info');
       queryClient.invalidateQueries({ queryKey: ['exam-schedules'] });
     },
     onError: (err) => notify(extractErrorMessage(err), 'error'),
@@ -105,7 +116,15 @@ export function ExamSchedulesPage({ canManage = false }: { canManage?: boolean }
                 </p>
               )}
               {canManage && (
-                <div className="mt-3 flex justify-end border-t border-slate-100 pt-2">
+                <div className="mt-3 flex justify-end gap-2 border-t border-slate-100 pt-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={togglePublishMutation.isPending}
+                    onClick={() => togglePublishMutation.mutate({ id: es.id, isPublished: !es.isPublished })}
+                  >
+                    {es.isPublished ? 'Unpublish' : 'Publish'}
+                  </Button>
                   <Button size="sm" variant="ghost" onClick={() => deleteMutation.mutate(es.id)} className="text-rose-600 hover:bg-rose-50">
                     <Trash2 className="h-3.5 w-3.5" /> Remove
                   </Button>
@@ -168,10 +187,18 @@ export function ExamSchedulesPage({ canManage = false }: { canManage?: boolean }
             <Label>Instructions</Label>
             <Input value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} />
           </div>
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={form.isPublished}
+              onChange={(e) => setForm({ ...form, isPublished: e.target.checked })}
+            />
+            Publish immediately (visible to students)
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
             <Button onClick={() => createMutation.mutate()} disabled={createMutation.isPending}>
-              Publish
+              {form.isPublished ? 'Publish' : 'Save Draft'}
             </Button>
           </div>
         </div>

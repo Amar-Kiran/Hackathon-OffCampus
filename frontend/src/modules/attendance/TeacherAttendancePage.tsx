@@ -75,7 +75,7 @@ export function TeacherAttendancePage() {
       (await api.post('/attendance/qr/generate', { sessionId, teacherProfileId })).data.data,
     onSuccess: (data) => {
       setClassroomQr(data);
-      notify('Fresh 60-second classroom QR generated.', 'success');
+      notify(`Fresh ${data.validitySeconds || 60}-second classroom QR generated.`, 'success');
     },
     onError: (err) => notify(extractErrorMessage(err), 'error'),
   });
@@ -91,7 +91,7 @@ export function TeacherAttendancePage() {
       ).data.data,
     onSuccess: (data) => {
       setIndividualQr(data);
-      notify(`Individual 60s QR generated for ${data.targetStudent?.fullName}.`, 'info');
+      notify(`Individual ${data.validitySeconds || 60}s QR generated for ${data.targetStudent?.fullName}.`, 'info');
     },
     onError: (err) => notify(extractErrorMessage(err), 'error'),
   });
@@ -126,6 +126,7 @@ export function TeacherAttendancePage() {
       setCorrectionModal(null);
       setCorrectionReason('');
       queryClient.invalidateQueries({ queryKey: ['live-session', activeSessionId] });
+      queryClient.invalidateQueries({ queryKey: ['teacher-sessions', teacherProfileId] });
     },
     onError: (err) => notify(extractErrorMessage(err), 'error'),
   });
@@ -151,7 +152,7 @@ export function TeacherAttendancePage() {
     <div className="space-y-6">
       <PageHeader
         title="Faculty Attendance & QR Studio"
-        description="Start classroom sessions, display 60-second QR codes, issue student-bound individual QRs, and audit corrections."
+        description="Start classroom sessions, display configurable QR codes, issue student-bound individual QRs, and audit corrections."
       />
 
       {/* Start New Session Card */}
@@ -236,8 +237,9 @@ export function TeacherAttendancePage() {
               <QrCountdownCard
                 qrDataUrl={classroomQr.qrDataUrl}
                 expiresAt={classroomQr.expiresAt}
+                validitySeconds={classroomQr.validitySeconds}
                 title="Classroom Attendance QR"
-                subtitle={`${liveSession.subject?.code} · Valid for 60 seconds`}
+                subtitle={`${liveSession.subject?.code} · Valid for ${classroomQr.validitySeconds || 60} seconds`}
                 onRefresh={() => genClassroomQrMutation.mutate(liveSession.id)}
                 refreshing={genClassroomQrMutation.isPending}
                 meta={
@@ -256,8 +258,9 @@ export function TeacherAttendancePage() {
               <QrCountdownCard
                 qrDataUrl={individualQr.qrDataUrl}
                 expiresAt={individualQr.expiresAt}
+                validitySeconds={individualQr.validitySeconds}
                 title={`Individual QR: ${individualQr.targetStudent?.fullName}`}
-                subtitle={`Bound exclusively to ${individualQr.targetStudent?.studentId} · Single-use`}
+                subtitle={`Bound exclusively to ${individualQr.targetStudent?.studentId} · Single-use (${individualQr.validitySeconds || 60}s)`}
                 meta={
                   <button
                     type="button"

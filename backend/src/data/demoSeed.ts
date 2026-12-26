@@ -8,7 +8,7 @@ export const demoDepartments = [
     code: 'CSE',
     name: 'Computer Science & Engineering',
     description: 'Core computing, AI, systems, and software engineering programs.',
-    building: 'Academic Block A',
+    building: 'Academic Block-1',
     headName: 'Dr. Arvind Kulkarni',
     email: 'cse.hod@campus360.demo',
     phone: '+91-80-5550-1101',

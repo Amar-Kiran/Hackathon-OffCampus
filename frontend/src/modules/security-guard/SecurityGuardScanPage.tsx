@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
@@ -10,39 +10,94 @@ import {
   RotateCcw,
   Search,
   AlertTriangle,
+  WifiOff,
+  ClipboardCheck,
+  RefreshCw,
 } from 'lucide-react';
 import { useRole } from '@/context/RoleContext';
 import { api, extractErrorMessage } from '@/services/api';
 import { QrCameraScanner } from '@/components/qr/QrComponents';
 import { useToast } from '@/components/shared/Toast';
 import { PageHeader, StatusBadge } from '@/components/shared/Common';
-import { Button, Card, Input, Label, Modal, Select } from '@/components/ui/Primitives';
+import { Button, Card, Input, Label, Modal, Select, Textarea } from '@/components/ui/Primitives';
 import { formatDateTime } from '@/utils/format';
+
+function makeIdemKey(prefix: string) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const GATES = ['Main Campus Gate', 'North Gate', 'Hostel Gate', 'South Gate', 'Emergency Gate'];
+
+const EXCEPTION_OPTIONS = [
+  { value: 'NO_SMARTPHONE', label: 'No Smartphone' },
+  { value: 'DEAD_BATTERY', label: 'Phone Battery Dead' },
+  { value: 'LOST_PHONE', label: 'Lost Phone' },
+  { value: 'QR_UNREADABLE', label: 'QR Screen Damaged / Unreadable' },
+  { value: 'ALTERNATIVE_GATE', label: 'Returned via Alternative Gate' },
+  { value: 'ASSISTED_RETURN', label: 'Assisted Return' },
+  { value: 'LATE_RETURN', label: 'Late Return' },
+  { value: 'MEDICAL_EMERGENCY', label: 'Medical Emergency' },
+  { value: 'OTHER', label: 'Other Valid Exception' },
+];
 
 export function SecurityGuardScanPage() {
   const { persona } = useRole();
   const queryClient = useQueryClient();
   const { notify } = useToast();
 
+  const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [cameraActive, setCameraActive] = useState(false);
   const [scanMode, setScanMode] = useState<'AUTO' | 'EXIT' | 'RETURN'>('AUTO');
+  const [gateLocation, setGateLocation] = useState('Main Campus Gate');
   const [manualInput, setManualInput] = useState('');
   const [notes, setNotes] = useState('');
   const [verification, setVerification] = useState<any>(null);
+  const [verificationMethod, setVerificationMethod] = useState<'QR' | 'MANUAL' | 'ASSISTED_RETURN'>('QR');
+  const [exceptionType, setExceptionType] = useState('DEAD_BATTERY');
+  const [exceptionReason, setExceptionReason] = useState('');
+  const [identityChecked, setIdentityChecked] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'EXIT' | 'RETURN' | null>(null);
+  const [confirmIdemKey, setConfirmIdemKey] = useState('');
+  const [timeoutStateNotice, setTimeoutStateNotice] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<any>(null);
 
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => {
+      setOnline(false);
+      setCameraActive(false);
+    };
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+    };
+  }, []);
+
   const validateMutation = useMutation({
-    mutationFn: async (qrData: string) =>
-      (
-        await api.post('/outpasses/verify-qr', {
-          qrData: qrData.trim(),
-          expectedType: scanMode,
-        })
-      ).data.data,
-    onSuccess: (data) => {
+    mutationFn: async ({ qrData, method }: { qrData: string; method: 'QR' | 'MANUAL' }) => {
+      if (!online) {
+        throw new Error('No internet connection. Offline verification against stale QR data is disabled for security.');
+      }
+      return {
+        data: (
+          await api.post('/outpasses/verify-qr', {
+            qrData: qrData.trim(),
+            expectedType: scanMode,
+            gateLocation,
+          })
+        ).data.data,
+        method,
+      };
+    },
+    onSuccess: ({ data, method }) => {
       setReceipt(null);
+      setTimeoutStateNotice(null);
+      setIdentityChecked(false);
+      setVerificationMethod(method);
       setVerification(data);
+      setConfirmIdemKey(makeIdemKey('gate'));
       notify(data.message, data.valid ? 'success' : 'error');
     },
     onError: (err) => {
@@ -53,6 +108,9 @@ export function SecurityGuardScanPage() {
 
   const confirmMutation = useMutation({
     mutationFn: async (actionType: 'EXIT' | 'RETURN') => {
+      if (!online) {
+        throw new Error('Connection lost. Do NOT let student proceed unrecorded — reconnect and re-check status.');
+      }
       const outpassId = verification?.outpass?.id;
       if (!outpassId) throw new Error('No outpass selected.');
       const endpoint =
@@ -61,55 +119,116 @@ export function SecurityGuardScanPage() {
           : `/outpasses/${outpassId}/verify-return`;
       return (
         await api.post(endpoint, {
-          securityGuardProfileId: persona?.profileId || 'grd-1',
-          verifiedByUserId: persona?.userId || 'usr-grd-1',
+          gateLocation,
+          verificationMethod,
+          identityChecked,
+          idempotencyKey: confirmIdemKey || makeIdemKey('gate'),
+          ...(verificationMethod !== 'QR'
+            ? { exceptionType, exceptionReason: exceptionReason.trim() || notes.trim() }
+            : {}),
           notes:
             notes.trim() ||
             (actionType === 'EXIT'
-              ? 'Student exit verified at campus gate.'
-              : 'Student return verified at campus gate.'),
+              ? `Student identity verified and exit confirmed (${verificationMethod}) at ${gateLocation}.`
+              : `Student identity verified and return confirmed (${verificationMethod}) at ${gateLocation}.`),
         })
       ).data;
     },
     onSuccess: (res, actionType) => {
       setConfirmAction(null);
       setVerification(null);
+      setTimeoutStateNotice(null);
       setReceipt({ ...res.data, actionType, message: res.message });
       setNotes('');
+      setExceptionReason('');
       setManualInput('');
+      setIdentityChecked(false);
       notify(res.message || 'Verification recorded!', 'success');
       queryClient.invalidateQueries({ queryKey: ['security-guard-dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['outpass-verifications'] });
       queryClient.invalidateQueries({ queryKey: ['outpasses'] });
+      queryClient.invalidateQueries({ queryKey: ['outpass-monitoring'] });
     },
-    onError: (err) => {
+    onError: (err: any) => {
       setConfirmAction(null);
-      notify(extractErrorMessage(err, 'Could not record verification.'), 'error');
+      const msg = extractErrorMessage(err, 'Could not record verification.');
+      if (!err?.response || err?.code === 'ECONNABORTED') {
+        setTimeoutStateNotice(
+          'Network timeout or disconnection occurred. Click "Refresh Outpass State" to verify whether the action was saved before retrying.'
+        );
+      }
+      notify(msg, 'error');
     },
   });
+
+  const refreshOutpassState = async () => {
+    const id = verification?.outpass?.id;
+    if (!id) return;
+    try {
+      const fresh = (await api.get(`/outpasses/${id}`)).data.data;
+      setTimeoutStateNotice(`Latest server status retrieved: ${fresh.status}.`);
+      setVerification((prev: any) => (prev ? { ...prev, outpass: { ...prev.outpass, ...fresh } } : prev));
+      if (fresh.status === 'EXITED' && verification.recommendedAction === 'EXIT') {
+        setVerification((prev: any) => ({ ...prev, valid: false, recommendedAction: 'NONE', message: 'Exit is already recorded on the server.' }));
+      }
+      if ((fresh.status === 'COMPLETED' || fresh.status === 'RETURNED') && verification.recommendedAction === 'RETURN') {
+        setVerification((prev: any) => ({ ...prev, valid: false, recommendedAction: 'NONE', message: 'Return is already recorded on the server.' }));
+      }
+    } catch (e) {
+      notify(extractErrorMessage(e, 'Unable to reach server.'), 'error');
+    }
+  };
 
   const resetAll = () => {
     setCameraActive(false);
     setVerification(null);
     setReceipt(null);
     setConfirmAction(null);
+    setTimeoutStateNotice(null);
+    setIdentityChecked(false);
+    setVerificationMethod('QR');
+    setExceptionReason('');
     setNotes('');
     setManualInput('');
   };
+
+  const requiresManualReason = verificationMethod !== 'QR';
+  const canOpenConfirm =
+    Boolean(verification?.valid && verification?.recommendedAction !== 'NONE') &&
+    identityChecked &&
+    (!requiresManualReason || exceptionReason.trim().length >= 5) &&
+    online;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Scan Outpass QR"
-        description="Use the in-app camera to validate approved digital outpasses and confirm student exits or returns."
+        description="On-demand camera scanner with strict server validation, mandatory student ID verification, and manual exception workflow."
         actions={
-          (verification || receipt) && (
-            <Button variant="outline" onClick={resetAll}>
-              <RotateCcw className="h-4 w-4" /> Scan Next Pass
-            </Button>
-          )
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={gateLocation} onChange={(e) => setGateLocation(e.target.value)} className="w-48">
+              {GATES.map((g) => (
+                <option key={g} value={g}>{g}</option>
+              ))}
+            </Select>
+            {(verification || receipt) && (
+              <Button variant="outline" onClick={resetAll}>
+                <RotateCcw className="h-4 w-4" /> Scan Next Pass
+              </Button>
+            )}
+          </div>
         }
       />
+
+      {!online && (
+        <div className="flex items-center gap-3 rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900">
+          <WifiOff className="h-5 w-5 shrink-0 text-rose-600" />
+          <div>
+            <p className="font-bold">Internet Disconnected — Gate Verification Paused</p>
+            <p>Do not rely on stale QR screenshots offline. Wait for connectivity or follow the college paper emergency log &amp; contact the Warden by phone.</p>
+          </div>
+        </div>
+      )}
 
       {/* Prominent Two-Stage Scanner Mode Selector */}
       {!receipt && (
@@ -177,13 +296,14 @@ export function SecurityGuardScanPage() {
               <p><strong>Student ID:</strong> {receipt.outpass?.student?.studentId || '—'}</p>
               <p><strong>Outpass ID:</strong> {receipt.outpass?.outpassCode}</p>
               <p><strong>Verification Type:</strong> <StatusBadge status={receipt.actionType} /></p>
+              <p><strong>Method:</strong> {receipt.verification?.verificationMethod || 'QR'}</p>
+              <p><strong>Gate:</strong> {receipt.gateLocation}</p>
               <p><strong>Verified At:</strong> {formatDateTime(receipt.verification?.verifiedAt)}</p>
               <p><strong>Verified By:</strong> {receipt.guardName} ({receipt.guardId})</p>
-              <p className="sm:col-span-2"><strong>Gate:</strong> {receipt.gateLocation}</p>
             </div>
 
             <Button onClick={resetAll} size="lg" className="mt-6">
-              <QrCodeIcon /> Scan Another Outpass
+              <RotateCcw className="h-4 w-4" /> Scan Another Outpass
             </Button>
           </div>
         </Card>
@@ -197,10 +317,16 @@ export function SecurityGuardScanPage() {
             <div className="mb-4 flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">Gate Camera Scanner</h3>
-                <p className="text-xs text-slate-500">Camera-only live scan (gallery upload disabled)</p>
+                <p className="text-xs text-slate-500">Camera starts only on demand &amp; shuts off immediately after scan</p>
               </div>
               <div className="w-36">
-                <Select value={scanMode} onChange={(e) => setScanMode(e.target.value as any)}>
+                <Select
+                  value={scanMode}
+                  onChange={(e) => {
+                    setCameraActive(false);
+                    setScanMode(e.target.value as any);
+                  }}
+                >
                   <option value="AUTO">Auto Detect</option>
                   <option value="EXIT">Exit Only</option>
                   <option value="RETURN">Return Only</option>
@@ -210,8 +336,14 @@ export function SecurityGuardScanPage() {
 
             <QrCameraScanner
               active={cameraActive}
-              onToggle={setCameraActive}
-              onScan={(text) => validateMutation.mutate(text)}
+              onToggle={(next) => {
+                if (next && !online) {
+                  notify('Cannot scan while offline.', 'error');
+                  return;
+                }
+                setCameraActive(next);
+              }}
+              onScan={(text) => validateMutation.mutate({ qrData: text, method: 'QR' })}
               startLabel={
                 verification
                   ? 'Scan Again'
@@ -223,36 +355,43 @@ export function SecurityGuardScanPage() {
               }
             />
 
-            {/* Lookup by Outpass ID / Demo token for desktop testing */}
+            {/* Manual Exception Lookup (No smartphone / Dead battery / Lost phone) */}
             <div className="mt-5 border-t border-slate-200 pt-4">
               <Label htmlFor="guard-outpass-lookup">
-                Verify by Outpass ID or QR Token (no-camera fallback)
+                Manual Exception Lookup (Outpass ID / Token — Phone Dead or Missing)
               </Label>
               <div className="flex gap-2">
                 <Input
                   id="guard-outpass-lookup"
                   value={manualInput}
                   onChange={(e) => setManualInput(e.target.value)}
-                  placeholder="e.g., OP-2026-0038 or OP-2026-0044"
+                  placeholder="e.g., OP-2026-0038"
                 />
                 <Button
                   variant="secondary"
-                  disabled={!manualInput.trim() || validateMutation.isPending}
-                  onClick={() => validateMutation.mutate(manualInput)}
+                  disabled={!manualInput.trim() || validateMutation.isPending || !online}
+                  onClick={() => validateMutation.mutate({ qrData: manualInput, method: 'MANUAL' })}
                 >
-                  <Search className="h-4 w-4" /> Validate
+                  <Search className="h-4 w-4" /> Lookup
                 </Button>
               </div>
               <p className="mt-2 text-[11px] text-slate-500">
-                Demo test IDs: <code>OP-2026-0038</code> (Approved, ready for exit) ·{' '}
-                <code>OP-2026-0044</code> (Exited, ready for return) ·{' '}
-                <code>OP-2026-0029</code> (Expired) · <code>OP-2026-0035</code> (Rejected)
+                Manual lookups require selecting an exception type, mandatory reason, and explicit ID check before confirmation.
               </p>
             </div>
           </Card>
 
           {/* Right: Validation Result Panel */}
           <Card className="p-5 sm:p-6">
+            {timeoutStateNotice && (
+              <div className="mb-4 flex items-start justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                <p>{timeoutStateNotice}</p>
+                <Button size="sm" variant="outline" onClick={refreshOutpassState}>
+                  <RefreshCw className="h-3.5 w-3.5" /> Refresh Outpass State
+                </Button>
+              </div>
+            )}
+
             {!verification ? (
               <div className="flex h-full min-h-[360px] flex-col items-center justify-center text-center text-slate-500">
                 <div className="rounded-2xl bg-slate-100 p-4">
@@ -260,12 +399,11 @@ export function SecurityGuardScanPage() {
                 </div>
                 <h3 className="mt-4 text-base font-bold text-slate-800">Ready to Verify</h3>
                 <p className="mt-1 max-w-xs text-xs text-slate-500">
-                  Scan a student&apos;s approved digital outpass QR code or enter an Outpass ID to inspect student details and authorize exit or return.
+                  Scan a student&apos;s approved QR code or use Manual Exception Lookup. Scanning never auto-confirms exit or return.
                 </p>
               </div>
             ) : (
-              <div className="space-y-5">
-                {/* Status Banner */}
+              <div className="space-y-4">
                 <div
                   className={`flex items-start gap-3 rounded-xl border-2 p-4 ${
                     verification.valid
@@ -280,7 +418,11 @@ export function SecurityGuardScanPage() {
                   )}
                   <div>
                     <p className="text-sm font-extrabold">
-                      {verification.valid ? 'VALID OUTPASS' : 'INVALID / DENIED'}
+                      {verification.valid
+                        ? verification.isLateReturn
+                          ? 'VALID — LATE RETURN FLAGGED'
+                          : 'VALID OUTPASS'
+                        : `INVALID / DENIED (${verification.verificationStatus || 'REJECTED'})`}
                     </p>
                     <p className="mt-0.5 text-xs">{verification.message}</p>
                   </div>
@@ -288,7 +430,6 @@ export function SecurityGuardScanPage() {
 
                 {verification.outpass && (
                   <>
-                    {/* Student Header */}
                     <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
                       {verification.outpass.student?.user?.avatarUrl ? (
                         <img
@@ -302,20 +443,25 @@ export function SecurityGuardScanPage() {
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-navy-700">{verification.outpass.outpassCode}</p>
+                        <p className="text-xs font-bold text-navy-700">
+                          {verification.outpass.outpassCode}
+                          {verification.outpass.isEmergency && (
+                            <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                              EMERGENCY
+                            </span>
+                          )}
+                        </p>
                         <h4 className="truncate text-lg font-extrabold text-slate-900">
                           {verification.outpass.student?.user?.fullName || 'Student'}
                         </h4>
                         <p className="text-xs text-slate-600">
-                          {verification.outpass.student?.studentId} ·{' '}
-                          {verification.outpass.student?.department?.name} · Year{' '}
+                          {verification.outpass.student?.studentId} · {verification.outpass.student?.department?.name} · Year{' '}
                           {verification.outpass.student?.year}
                         </p>
                       </div>
                       <StatusBadge status={verification.outpass.status} />
                     </div>
 
-                    {/* Details */}
                     <div className="grid gap-3 rounded-xl border border-slate-200 p-4 text-xs sm:grid-cols-2">
                       <div>
                         <p className="font-semibold text-slate-500">Destination</p>
@@ -336,34 +482,81 @@ export function SecurityGuardScanPage() {
                       <div>
                         <p className="font-semibold text-slate-500">Warden / Approver</p>
                         <p className="mt-0.5 font-medium text-slate-800">
-                          {verification.outpass.approver?.fullName || 'Pending / Not Approved'}
+                          {verification.outpass.approver?.fullName || 'Not Approved'}
                         </p>
                       </div>
                       <div>
-                        <p className="font-semibold text-slate-500">Gate Activity</p>
+                        <p className="font-semibold text-slate-500">Exit Record</p>
                         <p className="mt-0.5 text-slate-700">
                           {verification.outpass.exitedAt
-                            ? `Exited: ${formatDateTime(verification.outpass.exitedAt)}`
+                            ? `${formatDateTime(verification.outpass.exitedAt)} (${verification.outpass.exitGate || 'Gate'})`
                             : 'Not yet exited'}
                         </p>
                       </div>
                     </div>
 
-                    {/* Optional Guard Remarks + Action */}
                     {verification.valid && verification.recommendedAction !== 'NONE' && (
-                      <div className="space-y-3">
+                      <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label className="mb-0">Verification Method</Label>
+                          <Select
+                            value={verificationMethod}
+                            onChange={(e) => setVerificationMethod(e.target.value as any)}
+                            className="w-44"
+                          >
+                            <option value="QR">QR Scan</option>
+                            <option value="MANUAL">Manual Exception</option>
+                            {verification.recommendedAction === 'RETURN' && (
+                              <option value="ASSISTED_RETURN">Assisted Return</option>
+                            )}
+                          </Select>
+                        </div>
+
+                        {requiresManualReason && (
+                          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                            <Label>Exception Type *</Label>
+                            <Select value={exceptionType} onChange={(e) => setExceptionType(e.target.value)}>
+                              {EXCEPTION_OPTIONS.map((o) => (
+                                <option key={o.value} value={o.value}>{o.label}</option>
+                              ))}
+                            </Select>
+                            <Label>Mandatory Exception Reason *</Label>
+                            <Textarea
+                              rows={2}
+                              value={exceptionReason}
+                              onChange={(e) => setExceptionReason(e.target.value)}
+                              placeholder="Explain why manual/assisted verification is being used (min 5 chars)..."
+                            />
+                          </div>
+                        )}
+
                         <div>
                           <Label>Optional Gate Remarks</Label>
                           <Input
                             value={notes}
                             onChange={(e) => setNotes(e.target.value)}
-                            placeholder="e.g., Physical ID checked at Main Gate"
+                            placeholder="e.g., Physical college ID checked at gate"
                           />
                         </div>
+
+                        <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-navy-200 bg-white p-3 text-xs font-semibold text-slate-800">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-4 w-4 accent-navy-800"
+                            checked={identityChecked}
+                            onChange={(e) => setIdentityChecked(e.target.checked)}
+                          />
+                          <span className="inline-flex items-start gap-1.5">
+                            <ClipboardCheck className="mt-0.5 h-4 w-4 shrink-0 text-navy-700" />
+                            I have physically verified the student&apos;s identity (college ID / approved photo check) matches the details above.
+                          </span>
+                        </label>
+
                         {verification.recommendedAction === 'EXIT' ? (
                           <Button
                             size="lg"
                             variant="success"
+                            disabled={!canOpenConfirm}
                             className="w-full py-3 text-base font-bold"
                             onClick={() => setConfirmAction('EXIT')}
                           >
@@ -372,6 +565,7 @@ export function SecurityGuardScanPage() {
                         ) : (
                           <Button
                             size="lg"
+                            disabled={!canOpenConfirm}
                             className="w-full py-3 text-base font-bold"
                             onClick={() => setConfirmAction('RETURN')}
                           >
@@ -395,27 +589,25 @@ export function SecurityGuardScanPage() {
         </div>
       )}
 
-      {/* Confirmation Dialog */}
+      {/* Explicit Confirmation Dialog */}
       <Modal
         open={Boolean(confirmAction)}
         onClose={() => setConfirmAction(null)}
         title={confirmAction === 'EXIT' ? 'Confirm Student Exit?' : 'Confirm Student Return?'}
         subtitle={
           verification?.outpass
-            ? `${verification.outpass.student?.user?.fullName} (${verification.outpass.outpassCode})`
+            ? `${verification.outpass.student?.user?.fullName} (${verification.outpass.outpassCode}) · ${gateLocation}`
             : undefined
         }
       >
         <div className="space-y-4 text-sm text-slate-700">
           <p>
-            Please confirm that you have verified the student&apos;s identity and wish to permanently record this{' '}
-            <strong>{confirmAction === 'EXIT' ? 'campus EXIT' : 'campus RETURN'}</strong> under{' '}
-            <strong>{persona?.displayName}</strong>.
+            Record permanent <strong>{confirmAction === 'EXIT' ? 'campus EXIT' : 'campus RETURN'}</strong> via{' '}
+            <strong>{verificationMethod}</strong> at <strong>{gateLocation}</strong> under guard{' '}
+            <strong>{persona?.displayName}</strong>?
           </p>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setConfirmAction(null)}>
-              Cancel
-            </Button>
+            <Button variant="outline" onClick={() => setConfirmAction(null)}>Cancel</Button>
             <Button
               variant={confirmAction === 'EXIT' ? 'success' : 'primary'}
               disabled={confirmMutation.isPending}
@@ -432,8 +624,4 @@ export function SecurityGuardScanPage() {
       </Modal>
     </div>
   );
-}
-
-function QrCodeIcon() {
-  return <RotateCcw className="h-4 w-4" />;
 }

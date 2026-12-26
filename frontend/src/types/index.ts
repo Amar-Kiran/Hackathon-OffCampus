@@ -138,9 +138,26 @@ export interface OutpassItem {
   expectedReturnAt: string;
   exitedAt?: string | null;
   returnedAt?: string | null;
+  actualReturnAt?: string | null;
   remarks?: string | null;
   status: 'PENDING' | 'APPROVED' | 'EXITED' | 'RETURNED' | 'REJECTED' | 'COMPLETED' | 'CANCELLED';
   isExpired?: boolean;
+  isEmergency?: boolean;
+  emergencyReason?: string | null;
+  isOverdue?: boolean;
+  overdueSince?: string | null;
+  isLateReturn?: boolean;
+  lateMinutes?: number | null;
+  exitGate?: string | null;
+  returnGate?: string | null;
+  exitMethod?: 'QR' | 'MANUAL' | 'ASSISTED_RETURN' | 'ADMIN_CORRECTION' | null;
+  returnMethod?: 'QR' | 'MANUAL' | 'ASSISTED_RETURN' | 'ADMIN_CORRECTION' | null;
+  reapprovalRequired?: boolean;
+  revokedAt?: string | null;
+  revokeReason?: string | null;
+  investigationRemarks?: string | null;
+  deletedAt?: string | null;
+  version?: number;
   activeQrStage?: 'OUT_SCAN' | 'IN_SCAN' | 'NONE';
   exitQrDataUrl?: string | null;
   returnQrDataUrl?: string | null;
@@ -149,7 +166,7 @@ export interface OutpassItem {
   qrDataUrl?: string | null;
   createdAt: string;
   student?: StudentRecord;
-  approvals?: Array<{ id: string; decision: string; remarks?: string; decidedAt: string; approverName?: string }>;
+  approvals?: Array<{ id: string; decision: string; isEmergency?: boolean; isAlternate?: boolean; remarks?: string; decidedAt: string; approverName?: string }>;
 }
 
 export interface ComplaintItem {

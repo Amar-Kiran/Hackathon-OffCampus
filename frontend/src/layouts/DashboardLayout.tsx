@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   LayoutDashboard,
@@ -55,38 +55,60 @@ interface NavGroup {
 
 const ADMIN_NAV_GROUPS: NavGroup[] = [
   {
-    group: 'Overview',
-    items: [{ label: 'Dashboard', to: '/admin', icon: LayoutDashboard }],
+    group: 'Dashboard',
+    items: [
+      { label: 'Overview', to: '/admin', icon: LayoutDashboard },
+      { label: 'Reports & Exports', to: '/admin/reports', icon: BarChart3 },
+    ],
   },
   {
-    group: 'People & Access',
+    group: 'User Management',
     items: [
-      { label: 'User Management', to: '/admin/users', icon: KeyRound },
-      { label: 'Student Management', to: '/admin/students', icon: GraduationCap },
-      { label: 'Teacher Management', to: '/admin/teachers', icon: Users },
-      { label: 'Warden Management', to: '/admin/wardens', icon: ShieldCheck },
+      { label: 'User Accounts & Passwords', to: '/admin/users', icon: KeyRound },
+      { label: 'Students', to: '/admin/students', icon: GraduationCap },
+      { label: 'Teachers', to: '/admin/teachers', icon: Users },
+      { label: 'Wardens', to: '/admin/wardens', icon: ShieldCheck },
       { label: 'Security Guards', to: '/admin/guards', icon: Shield },
     ],
   },
   {
-    group: 'Academics',
+    group: 'Academic Management',
     items: [
-      { label: 'Departments', to: '/admin/departments', icon: Building2 },
-      { label: 'Classes & Sections', to: '/admin/classes', icon: Layers },
+      { label: 'Departments & Classes', to: '/admin/departments', icon: Building2 },
       { label: 'Subjects & Assignments', to: '/admin/subjects', icon: BookOpen },
-      { label: 'Attendance Management', to: '/admin/attendance', icon: QrCode },
-      { label: 'Marks Management', to: '/admin/marks', icon: Award },
-      { label: 'Exam Schedules', to: '/admin/exams', icon: ClipboardList },
     ],
   },
   {
-    group: 'Operations',
+    group: 'Attendance',
     items: [
-      { label: 'Outpass Management', to: '/admin/outpasses', icon: FileCheck2 },
+      { label: 'Attendance Overview', to: '/admin/attendance?tab=overview', icon: QrCode },
+      { label: 'Attendance Records', to: '/admin/attendance?tab=records', icon: ClipboardList },
+      { label: 'Attendance Reports', to: '/admin/attendance?tab=reports', icon: BarChart3 },
+      { label: 'Corrections & Audit', to: '/admin/attendance?tab=audit', icon: History },
+    ],
+  },
+  {
+    group: 'Outpass Management',
+    items: [
+      { label: 'Outpass Requests', to: '/admin/outpasses', icon: FileCheck2 },
+      { label: 'Outpass Monitoring', to: '/admin/outpass-monitoring', icon: BarChart3 },
       { label: 'Gate Verifications', to: '/admin/verifications', icon: Shield },
-      { label: 'Complaint Management', to: '/admin/complaints', icon: MessageSquareWarning },
-      { label: 'Events Management', to: '/admin/events', icon: CalendarDays },
+    ],
+  },
+  {
+    group: 'Campus Operations',
+    items: [
+      { label: 'Complaints', to: '/admin/complaints', icon: MessageSquareWarning },
       { label: 'Announcements', to: '/admin/announcements', icon: Megaphone },
+      { label: 'Events', to: '/admin/events', icon: CalendarDays },
+      { label: 'Lost & Found', to: '/admin/lost-found', icon: PackageSearch },
+    ],
+  },
+  {
+    group: 'Academic Records',
+    items: [
+      { label: 'Marks Management', to: '/admin/marks', icon: Award },
+      { label: 'Exam Schedules', to: '/admin/exams', icon: ClipboardList },
     ],
   },
   {
@@ -95,18 +117,16 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
       { label: 'Campus Guide', to: '/admin/campus', icon: Compass },
       { label: 'Campus Services', to: '/admin/services', icon: LifeBuoy },
       { label: 'Department Directory', to: '/admin/directory', icon: Building2 },
-      { label: 'Lost and Found', to: '/admin/lost-found', icon: PackageSearch },
       { label: 'Emergency Contacts', to: '/admin/emergency', icon: AlertOctagon },
+      { label: 'Content & Banners', to: '/admin/content', icon: ImageIcon },
     ],
   },
   {
-    group: 'System & Settings',
+    group: 'System Administration',
     items: [
-      { label: 'Dashboard Content', to: '/admin/content', icon: ImageIcon },
-      { label: 'Reports & Analytics', to: '/admin/reports', icon: BarChart3 },
       { label: 'Activity Logs', to: '/admin/activity-logs', icon: History },
-      { label: 'Platform Settings', to: '/admin/settings', icon: Settings2 },
-      { label: 'Admin Profile & Password', to: '/admin/profile', icon: UserCircle2 },
+      { label: 'System Settings', to: '/admin/settings', icon: Settings2 },
+      { label: 'Admin Profile', to: '/admin/profile', icon: UserCircle2 },
     ],
   },
 ];
@@ -149,9 +169,9 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
   WARDEN: [
     { label: 'Dashboard', to: '/warden', icon: LayoutDashboard },
     { label: 'Outpass Requests', to: '/warden/outpasses', icon: FileCheck2 },
-    { label: 'Verify Outpass', to: '/warden/verify', icon: ShieldCheck },
+    { label: 'Live Monitoring', to: '/warden/monitoring', icon: BarChart3 },
+    { label: 'Outpass Lookup', to: '/warden/verify', icon: ShieldCheck },
     { label: 'Hostel Complaints', to: '/warden/complaints', icon: MessageSquareWarning },
-    { label: 'Announcements', to: '/warden/announcements', icon: Megaphone },
     { label: 'Warden Profile', to: '/warden/profile', icon: UserCircle2 },
   ],
   SECURITY_GUARD: [
@@ -174,14 +194,18 @@ const ROLE_LABELS: Record<UserRole, { label: string; color: string }> = {
 export function DashboardLayout() {
   const { role, persona, logout } = useRole();
   const navigate = useNavigate();
+  const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
-    Overview: true,
-    'People & Access': true,
-    Academics: true,
-    Operations: true,
+    Dashboard: true,
+    'User Management': true,
+    'Academic Management': false,
+    Attendance: true,
+    'Outpass Management': true,
+    'Campus Operations': false,
+    'Academic Records': false,
     'Campus Information': false,
-    'System & Settings': true,
+    'System Administration': false,
   });
 
   const healthQuery = useQuery({
@@ -224,16 +248,25 @@ export function DashboardLayout() {
                   <div className="space-y-0.5">
                     {grp.items.map((item) => {
                       const Icon = item.icon;
+                      const [targetPath, targetQuery] = item.to.split('?');
+                      const activeMatch = targetQuery
+                        ? location.pathname === targetPath &&
+                          (location.search === `?${targetQuery}` ||
+                            (!location.search && targetQuery === 'tab=overview'))
+                        : targetPath === '/admin'
+                        ? location.pathname === '/admin'
+                        : location.pathname === targetPath ||
+                          location.pathname.startsWith(`${targetPath}/`);
                       return (
                         <NavLink
                           key={item.to}
                           to={item.to}
                           end={item.to === '/admin'}
                           onClick={onClick}
-                          className={({ isActive }) =>
+                          className={() =>
                             cn(
                               'flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors',
-                              isActive
+                              activeMatch
                                 ? 'bg-navy-900 text-white shadow-sm'
                                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                             )
@@ -368,9 +401,6 @@ export function DashboardLayout() {
               )}
             >
               {roleBadge.label} Portal
-            </span>
-            <span className="hidden text-xs text-slate-400 sm:inline">
-              Authenticated Session · Role-Based Access
             </span>
           </div>
 

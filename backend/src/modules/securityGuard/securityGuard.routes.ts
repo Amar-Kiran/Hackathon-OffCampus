@@ -5,7 +5,7 @@ import { demoStore } from '../../data/demoStore';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
-import { NotFoundError } from '../../utils/errors';
+import { ForbiddenError, NotFoundError } from '../../utils/errors';
 
 const router = Router();
 
@@ -447,6 +447,9 @@ router.put(
       where: { OR: [{ id }, { userId: id }] },
     });
     if (!existing) throw new NotFoundError('Security Guard profile not found.');
+    if (req.user?.role === 'SECURITY_GUARD' && existing.userId !== req.user.id) {
+      throw new ForbiddenError('You can only update your own Security Guard profile.');
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       if (fullName !== undefined || phone !== undefined) {

@@ -18,6 +18,7 @@ import { StudentAttendancePage } from '@/modules/attendance/StudentAttendancePag
 import { TeacherAttendancePage } from '@/modules/attendance/TeacherAttendancePage';
 import { AdminAttendancePage } from '@/modules/attendance/AdminAttendancePage';
 import { OutpassPage, WardenVerifyOutpassPage } from '@/modules/outpass/OutpassPage';
+import { OutpassMonitoringPage } from '@/modules/outpass/OutpassMonitoringPage';
 import { ComplaintsPage } from '@/modules/complaints/ComplaintsPage';
 import { EventsPage } from '@/modules/events/EventsPage';
 import { AnnouncementsPage } from '@/modules/announcements/AnnouncementsPage';
@@ -121,6 +122,7 @@ export default function App() {
                 <Route path="attendance" element={<AdminAttendancePage />} />
                 <Route path="marks" element={<AdminMarksPage />} />
                 <Route path="outpasses" element={<OutpassPage mode="admin" />} />
+                <Route path="outpass-monitoring" element={<OutpassMonitoringPage />} />
                 <Route path="verifications" element={<OutpassVerificationHistoryPage mode="admin" />} />
                 <Route path="complaints" element={<ComplaintsPage mode="admin" />} />
                 <Route path="events" element={<EventsPage mode="admin" />} />
@@ -142,9 +144,11 @@ export default function App() {
               <Route path="/warden" element={<ProtectedPortal expectedRole="WARDEN" />}>
                 <Route index element={<WardenDashboard />} />
                 <Route path="outpasses" element={<OutpassPage mode="warden" />} />
+                <Route path="monitoring" element={<OutpassMonitoringPage />} />
                 <Route path="verify" element={<WardenVerifyOutpassPage />} />
                 <Route path="complaints" element={<ComplaintsPage mode="warden" />} />
-                <Route path="announcements" element={<AnnouncementsPage role="WARDEN" />} />
+                <Route path="announcements" element={<Navigate to="/warden" replace />} />
+                <Route path="events" element={<Navigate to="/warden" replace />} />
                 <Route path="profile" element={<WardenProfilePage />} />
               </Route>
 

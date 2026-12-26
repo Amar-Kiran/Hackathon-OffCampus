@@ -28,8 +28,8 @@ export function NotificationBell() {
         items: NotificationRow[];
         unreadCount: number;
       },
-    refetchInterval: 20_000,
-    staleTime: 10_000,
+    refetchInterval: 45_000,
+    staleTime: 25_000,
   });
 
   const markReadMut = useMutation({
@@ -97,6 +97,7 @@ export function NotificationBell() {
               )}
               <button
                 type="button"
+                aria-label="Close notifications"
                 onClick={() => setOpen(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-200"
               >

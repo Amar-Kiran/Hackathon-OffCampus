@@ -8,12 +8,16 @@ export interface NotificationInput {
   message: string;
   category?: string;
   linkPath?: string | null;
+  outpassRequestId?: string | null;
+  dedupeKey?: string | null;
 }
 
 /**
  * Modular Notification Dispatcher
  * Currently writes in-app notifications to PostgreSQL (or demo-fallback store).
  * Email and web-push delivery hooks can be plugged in right here later.
+ * Uses dedupeKey (when supplied) to guarantee duplicate-notification prevention.
+ * Never throws so notification failures never abort critical gate transactions.
  */
 export async function createNotificationsForUsers(
   userIds: string[],
@@ -26,6 +30,8 @@ export async function createNotificationsForUsers(
     if (getDataMode() === 'demo-fallback') {
       const now = new Date().toISOString();
       for (const userId of uniqueIds) {
+        const dk = payload.dedupeKey ? `${payload.dedupeKey}:${userId}` : null;
+        if (dk && demoStore.notifications.some((n) => n.dedupeKey === dk)) continue;
         demoStore.notifications.unshift({
           id: demoStore.makeId('ntf'),
           userId,
@@ -33,6 +39,8 @@ export async function createNotificationsForUsers(
           message: payload.message,
           category: payload.category || 'GENERAL',
           linkPath: payload.linkPath || null,
+          outpassRequestId: payload.outpassRequestId || null,
+          dedupeKey: dk,
           isRead: false,
           readAt: null,
           createdAt: now,
@@ -48,7 +56,10 @@ export async function createNotificationsForUsers(
         message: payload.message,
         category: payload.category || 'GENERAL',
         linkPath: payload.linkPath || null,
+        outpassRequestId: payload.outpassRequestId || null,
+        dedupeKey: payload.dedupeKey ? `${payload.dedupeKey}:${userId}` : null,
       })),
+      skipDuplicates: true,
     });
   } catch (err) {
     console.warn('[Campus360] Notification dispatch skipped:', err instanceof Error ? err.message : err);
@@ -85,11 +96,14 @@ export async function createNotificationsForRoles(
       message: payload.message,
       category: payload.category || 'GENERAL',
       linkPath: payload.module ? getRoleLink(u.role, payload.module) : payload.linkPath || null,
+      outpassRequestId: payload.outpassRequestId || null,
+      dedupeKey: payload.dedupeKey ? `${payload.dedupeKey}:${u.id}` : null,
     }));
 
     if (getDataMode() === 'demo-fallback') {
       const now = new Date().toISOString();
       for (const r of rows) {
+        if (r.dedupeKey && demoStore.notifications.some((n) => n.dedupeKey === r.dedupeKey)) continue;
         demoStore.notifications.unshift({
           id: demoStore.makeId('ntf'),
           ...r,
@@ -101,7 +115,7 @@ export async function createNotificationsForRoles(
       return;
     }
 
-    await prisma.notification.createMany({ data: rows });
+    await prisma.notification.createMany({ data: rows, skipDuplicates: true });
   } catch (err) {
     console.warn('[Campus360] Role notification dispatch skipped:', err instanceof Error ? err.message : err);
   }

@@ -8,16 +8,26 @@ import { uploadMiddleware } from '../../middleware/upload';
 import { validateBody } from '../../middleware/validate';
 import { computeGrade, sendSuccess } from '../../utils/apiResponse';
 import { AppError, ConflictError, NotFoundError } from '../../utils/errors';
+import { hashPassword } from '../../utils/crypto';
+import { generateDefaultStaffPassword } from '../../utils/credentials';
+import { invalidateOutpassPolicyCache } from '../outpass/outpass.service';
 
 const router = Router();
 
 const DEFAULT_SETTINGS = [
   { key: 'institution_name', value: 'Campus360 Institute of Technology', category: 'branding', description: 'Display name across portals' },
+  { key: 'institution_timezone', value: 'Asia/Kolkata', category: 'outpass', description: 'IANA timezone used for same-day outpass departure enforcement' },
   { key: 'academic_year', value: '2026-27', category: 'academic', description: 'Current active academic year' },
   { key: 'attendance_threshold_pct', value: '75', category: 'attendance', description: 'Minimum attendance percentage before shortage warning' },
   { key: 'qr_validity_seconds', value: '60', category: 'attendance', description: 'Attendance QR token lifetime in seconds' },
   { key: 'outpass_early_grace_min', value: '60', category: 'outpass', description: 'Minutes before departure when OUT-SCAN is permitted' },
+  { key: 'outpass_max_duration_hours', value: '240', category: 'outpass', description: 'Maximum allowed outpass duration in hours' },
+  { key: 'outpass_overdue_grace_min', value: '0', category: 'outpass', description: 'Grace period (minutes) after expected return before overdue alert' },
+  { key: 'outpass_allow_late_approval', value: 'false', category: 'outpass', description: 'Allow approving pending outpasses after departure time passed' },
+  { key: 'outpass_alternate_warden_enabled', value: 'true', category: 'outpass', description: 'Allow alternate Warden/Admin approval when assigned warden is unavailable' },
   { key: 'outpass_require_return_scan', value: 'true', category: 'outpass', description: 'Require IN-SCAN QR verification on return' },
+  { key: 'outpass_notify_admin_overdue', value: 'true', category: 'outpass', description: 'Notify Admin personnel when an outpass becomes overdue' },
+  { key: 'outpass_rate_limit_max_invalid', value: '15', category: 'outpass', description: 'Max invalid QR scan attempts per window before throttling' },
   { key: 'campus_contact_email', value: 'adminoffice@campus360.demo', category: 'contact', description: 'Official campus support email' },
   { key: 'campus_contact_phone', value: '+91-80-5550-1002', category: 'contact', description: 'Main campus office helpline' },
   { key: 'events_enabled', value: 'true', category: 'modules', description: 'Enable event registrations' },
@@ -215,6 +225,184 @@ router.get(
   })
 );
 
+router.post(
+  '/wardens',
+  validateBody(
+    z.object({
+      fullName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email(),
+      phone: z.string().trim().max(30).optional(),
+      initialPassword: z.string().min(8).optional(),
+    })
+  ),
+  asyncHandler(async (req, res) => {
+    const { fullName, email, phone, initialPassword } = req.body;
+    const normalizedEmail = email.toLowerCase();
+    const rawPassword = initialPassword || generateDefaultStaffPassword(fullName, 'WARDEN', Date.now().toString().slice(-4));
+    const passwordHash = await hashPassword(rawPassword);
+
+    if (getDataMode() === 'demo-fallback') {
+      if (demoStore.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+        throw new ConflictError('Email is already registered.');
+      }
+      const user = { id: demoStore.makeId('usr'), fullName, email: normalizedEmail, phone: phone || '', role: 'WARDEN' as const, passwordHash, isActive: true, mustChangePassword: true, createdAt: new Date().toISOString() };
+      demoStore.users.push(user);
+      const { passwordHash: _ph, ...safe } = user;
+      return sendSuccess(res, { ...safe, generatedCredentials: { email: normalizedEmail, initialPassword: rawPassword } }, { statusCode: 201, message: 'Warden account created.' });
+    }
+
+    const exists = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (exists) throw new ConflictError('Email is already registered to another user.');
+    const created = await prisma.user.create({
+      data: { fullName, email: normalizedEmail, phone: phone || null, role: 'WARDEN', passwordHash, isActive: true, mustChangePassword: true },
+      select: { id: true, fullName: true, email: true, phone: true, role: true, isActive: true, createdAt: true },
+    });
+    await logAudit(req.user?.id, created.id, 'WARDEN_CREATED', `Created warden account ${normalizedEmail}`);
+    return sendSuccess(res, { ...created, generatedCredentials: { email: normalizedEmail, initialPassword: rawPassword } }, { statusCode: 201, message: 'Warden account created.' });
+  })
+);
+
+router.put(
+  '/wardens/:id',
+  validateBody(
+    z.object({
+      fullName: z.string().trim().min(2).max(120).optional(),
+      email: z.string().trim().email().optional(),
+      phone: z.string().trim().max(30).optional(),
+      isActive: z.boolean().optional(),
+    })
+  ),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { fullName, email, phone, isActive } = req.body;
+    const normEmail = email ? email.toLowerCase() : undefined;
+    if (getDataMode() === 'demo-fallback') {
+      const u = demoStore.users.find((x) => x.id === id && x.role === 'WARDEN');
+      if (!u) throw new NotFoundError('Warden not found.');
+      if (fullName !== undefined) u.fullName = fullName;
+      if (normEmail) u.email = normEmail;
+      if (phone !== undefined) u.phone = phone;
+      if (isActive !== undefined) u.isActive = isActive;
+      const { passwordHash: _ph, ...safe } = u;
+      return sendSuccess(res, safe, { message: 'Warden updated.' });
+    }
+    const existing = await prisma.user.findFirst({ where: { id, role: 'WARDEN' } });
+    if (!existing) throw new NotFoundError('Warden not found.');
+    if (normEmail && normEmail !== existing.email.toLowerCase()) {
+      const dup = await prisma.user.findFirst({ where: { email: normEmail, NOT: { id } } });
+      if (dup) throw new ConflictError('Email is already registered to another user.');
+    }
+    const updated = await prisma.user.update({
+      where: { id },
+      data: {
+        ...(fullName !== undefined ? { fullName } : {}),
+        ...(normEmail ? { email: normEmail } : {}),
+        ...(phone !== undefined ? { phone } : {}),
+        ...(isActive !== undefined ? { isActive } : {}),
+      },
+      select: { id: true, fullName: true, email: true, phone: true, isActive: true, lastLoginAt: true, createdAt: true },
+    });
+    await logAudit(req.user?.id, id, 'WARDEN_UPDATED', `Updated warden account ${updated.email}`);
+    return sendSuccess(res, updated, { message: 'Warden updated.' });
+  })
+);
+
+router.delete(
+  '/wardens/:id',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      demoStore.users = demoStore.users.filter((u) => !(u.id === id && u.role === 'WARDEN'));
+      return sendSuccess(res, { id }, { message: 'Warden removed.' });
+    }
+    const existing = await prisma.user.findFirst({ where: { id, role: 'WARDEN' } });
+    if (!existing) throw new NotFoundError('Warden not found.');
+    const [approvalsCount, verifCount] = await Promise.all([
+      prisma.outpassApproval.count({ where: { approverUserId: id } }),
+      prisma.outpassVerification.count({ where: { verifiedByUserId: id } }),
+    ]);
+    if (approvalsCount > 0 || verifCount > 0) {
+      await prisma.user.update({ where: { id }, data: { isActive: false } });
+      await logAudit(req.user?.id, id, 'WARDEN_DEACTIVATED', `Deactivated warden ${existing.email} to preserve ${approvalsCount} approval records.`);
+      return sendSuccess(res, { id, deactivated: true }, { message: `Warden deactivated (preserved ${approvalsCount} historical approval records).` });
+    }
+    await prisma.user.delete({ where: { id } });
+    await logAudit(req.user?.id, null, 'WARDEN_DELETED', `Deleted warden ${existing.email}`);
+    return sendSuccess(res, { id }, { message: 'Warden removed.' });
+  })
+);
+
+router.post(
+  '/security-guards',
+  validateBody(
+    z.object({
+      fullName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email(),
+      phone: z.string().trim().max(30).optional(),
+      guardId: z.string().trim().min(2).max(40),
+      badgeNumber: z.string().max(40).optional(),
+      gateLocation: z.string().trim().min(2).max(120).default('Main Campus Gate'),
+      shift: z.string().trim().min(2).max(120).default('Day Shift (06:00 – 18:00)'),
+      initialPassword: z.string().min(8).optional(),
+    })
+  ),
+  asyncHandler(async (req, res) => {
+    const { fullName, email, phone, guardId, badgeNumber, gateLocation, shift, initialPassword } = req.body;
+    const normalizedEmail = email.toLowerCase();
+    const rawPassword = initialPassword || generateDefaultStaffPassword(fullName, 'GUARD', guardId.replace(/[^a-zA-Z0-9]/g, '').slice(-4) || Date.now().toString().slice(-4));
+    const passwordHash = await hashPassword(rawPassword);
+
+    if (getDataMode() === 'demo-fallback') {
+      if (demoStore.users.some((u) => u.email.toLowerCase() === normalizedEmail)) throw new ConflictError('Email is already registered.');
+      const user = { id: demoStore.makeId('usr'), fullName, email: normalizedEmail, phone: phone || '', role: 'SECURITY_GUARD' as const, passwordHash, isActive: true, mustChangePassword: true };
+      demoStore.users.push(user);
+      const gp = { id: demoStore.makeId('grd'), userId: user.id, guardId, badgeNumber: badgeNumber || '', gateLocation, shift };
+      demoStore.securityGuardProfiles.push(gp);
+      return sendSuccess(res, { ...demoStore.hydrateGuard(gp), generatedCredentials: { email: normalizedEmail, initialPassword: rawPassword, guardId } }, { statusCode: 201, message: 'Security Guard account created.' });
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      if (await tx.user.findUnique({ where: { email: normalizedEmail } })) throw new ConflictError('Email is already registered.');
+      if (await tx.securityGuardProfile.findUnique({ where: { guardId } })) throw new ConflictError(`Guard ID "${guardId}" already exists.`);
+      const user = await tx.user.create({
+        data: { fullName, email: normalizedEmail, phone: phone || null, role: 'SECURITY_GUARD', passwordHash, isActive: true, mustChangePassword: true },
+      });
+      const gp = await tx.securityGuardProfile.create({
+        data: { userId: user.id, guardId, badgeNumber: badgeNumber || null, gateLocation, shift },
+        include: { user: { select: { id: true, fullName: true, email: true, phone: true, isActive: true } } },
+      });
+      await tx.accountAuditLog.create({ data: { actorUserId: req.user?.id || null, targetUserId: user.id, action: 'GUARD_CREATED', details: `Created Security Guard ${guardId} (${normalizedEmail})` } });
+      return gp;
+    });
+    return sendSuccess(res, { ...created, generatedCredentials: { email: normalizedEmail, initialPassword: rawPassword, guardId } }, { statusCode: 201, message: 'Security Guard account created.' });
+  })
+);
+
+router.delete(
+  '/security-guards/:id',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const gp = demoStore.securityGuardProfiles.find((g) => g.id === id);
+      if (!gp) throw new NotFoundError('Security Guard not found.');
+      demoStore.securityGuardProfiles = demoStore.securityGuardProfiles.filter((g) => g.id !== id);
+      demoStore.users = demoStore.users.filter((u) => u.id !== gp.userId);
+      return sendSuccess(res, { id }, { message: 'Security Guard removed.' });
+    }
+    const gp = await prisma.securityGuardProfile.findUnique({ where: { id }, include: { user: true } });
+    if (!gp) throw new NotFoundError('Security Guard not found.');
+    const verifCount = await prisma.outpassVerification.count({ where: { verifiedByUserId: gp.userId } });
+    if (verifCount > 0) {
+      await prisma.user.update({ where: { id: gp.userId }, data: { isActive: false } });
+      await logAudit(req.user?.id, gp.userId, 'GUARD_DEACTIVATED', `Deactivated guard ${gp.guardId} to preserve ${verifCount} gate verification logs.`);
+      return sendSuccess(res, { id, deactivated: true }, { message: `Security Guard deactivated (preserved ${verifCount} gate verification records).` });
+    }
+    await prisma.user.delete({ where: { id: gp.userId } });
+    await logAudit(req.user?.id, null, 'GUARD_DELETED', `Deleted guard ${gp.guardId}`);
+    return sendSuccess(res, { id }, { message: 'Security Guard removed.' });
+  })
+);
+
 router.get(
   '/security-guards',
   asyncHandler(async (_req, res) => {
@@ -304,16 +492,205 @@ router.put(
   })
 );
 
+// Department details (scoped strictly to ONE department's classes, sections, subjects, teachers & enrollments)
+router.get(
+  '/departments/:id/details',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const dept = demoStore.departments.find((d) => d.id === id);
+      if (!dept) throw new NotFoundError('Department not found.');
+      const classes = demoStore.classes
+        .filter((c) => c.departmentId === id)
+        .map((c) => ({ ...c, sections: demoStore.sections.filter((s) => s.classId === c.id) }));
+      const subjects = demoStore.subjects.filter((s) => s.departmentId === id);
+      const teachers = demoStore.teacherProfiles.filter((t) => t.departmentId === id).map((t) => demoStore.hydrateTeacher(t));
+      const studentsCount = demoStore.studentProfiles.filter((s) => s.departmentId === id).length;
+      return sendSuccess(res, { department: dept, classes, subjects, teachers, studentsCount });
+    }
+    const dept = await prisma.department.findFirst({ where: { id, isArchived: false } });
+    if (!dept) throw new NotFoundError('Department not found.');
+    const [classes, subjects, teachers, studentsCount] = await Promise.all([
+      prisma.class.findMany({
+        where: { departmentId: id, isArchived: false },
+        include: {
+          sections: {
+            where: { isArchived: false },
+            include: { _count: { select: { enrollments: true, assignments: true } } },
+            orderBy: { name: 'asc' },
+          },
+          _count: { select: { enrollments: true, subjects: true } },
+        },
+        orderBy: [{ year: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.subject.findMany({
+        where: { departmentId: id },
+        include: {
+          class: { select: { id: true, name: true } },
+          assignments: {
+            include: {
+              teacherProfile: { include: { user: { select: { fullName: true } } } },
+              section: { select: { name: true } },
+            },
+          },
+        },
+        orderBy: { code: 'asc' },
+      }),
+      prisma.teacherProfile.findMany({
+        where: { departmentId: id },
+        include: {
+          user: { select: { id: true, fullName: true, email: true, isActive: true } },
+          assignments: { include: { subject: { select: { code: true, name: true } }, section: { select: { name: true } } } },
+        },
+        orderBy: { employeeId: 'asc' },
+      }),
+      prisma.studentProfile.count({ where: { departmentId: id } }),
+    ]);
+    return sendSuccess(res, { department: dept, classes, subjects, teachers, studentsCount });
+  })
+);
+
+// Dependency preview before deleting a department
+router.get(
+  '/departments/:id/dependencies',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const dept = demoStore.departments.find((d) => d.id === id);
+      if (!dept) throw new NotFoundError('Department not found.');
+      const classes = demoStore.classes.filter((c) => c.departmentId === id).length;
+      const students = demoStore.studentProfiles.filter((s) => s.departmentId === id).length;
+      const teachers = demoStore.teacherProfiles.filter((t) => t.departmentId === id).length;
+      const subjects = demoStore.subjects.filter((s) => s.departmentId === id).length;
+      const hasHistory = students > 0 || teachers > 0;
+      return sendSuccess(res, {
+        entity: 'DEPARTMENT',
+        id,
+        name: dept.name,
+        code: dept.code,
+        counts: { classes, students, teachers, subjects },
+        strategy: hasHistory ? 'SAFE_ARCHIVE_WITH_HISTORY' : 'HARD_DELETE',
+      });
+    }
+    const dept = await prisma.department.findFirst({ where: { id, isArchived: false } });
+    if (!dept) throw new NotFoundError('Department not found.');
+    const [classes, sections, subjects, students, teachers, attendanceSessions, marksRecords, examSchedules, complaintAssignments] = await Promise.all([
+      prisma.class.count({ where: { departmentId: id, isArchived: false } }),
+      prisma.section.count({ where: { isArchived: false, class: { departmentId: id } } }),
+      prisma.subject.count({ where: { departmentId: id } }),
+      prisma.studentProfile.count({ where: { departmentId: id } }),
+      prisma.teacherProfile.count({ where: { departmentId: id } }),
+      prisma.attendanceSession.count({ where: { subject: { departmentId: id } } }),
+      prisma.marksRecord.count({ where: { subject: { departmentId: id } } }),
+      prisma.examSchedule.count({ where: { departmentId: id } }),
+      prisma.complaintAssignment.count({ where: { departmentId: id } }),
+    ]);
+    const hasHistory = students > 0 || teachers > 0 || attendanceSessions > 0 || marksRecords > 0 || examSchedules > 0 || complaintAssignments > 0;
+    return sendSuccess(res, {
+      entity: 'DEPARTMENT',
+      id,
+      name: dept.name,
+      code: dept.code,
+      counts: { classes, sections, subjects, students, teachers, attendanceSessions, marksRecords, examSchedules, complaintAssignments },
+      strategy: hasHistory ? 'SAFE_ARCHIVE_WITH_HISTORY' : 'HARD_DELETE',
+    });
+  })
+);
+
 router.delete(
   '/departments/:id',
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const confirmed = req.query.confirm === 'true';
     if (getDataMode() === 'demo-fallback') {
+      const dept = demoStore.departments.find((d) => d.id === id);
+      if (!dept) throw new NotFoundError('Department not found.');
       demoStore.departments = demoStore.departments.filter((d) => d.id !== id);
-      return sendSuccess(res, { id }, { message: 'Department deleted.' });
+      await logAudit(req.user?.id, null, 'DEPARTMENT_DELETED', `Deleted department ${dept.code} (${dept.name})`);
+      return sendSuccess(res, { id, strategy: 'HARD_DELETE' }, { message: `Department ${dept.name} deleted.` });
     }
-    await prisma.department.delete({ where: { id } });
-    return sendSuccess(res, { id }, { message: 'Department deleted.' });
+    const dept = await prisma.department.findFirst({ where: { id, isArchived: false } });
+    if (!dept) throw new NotFoundError('Department not found.');
+
+    const [classes, sections, subjects, students, teachers, attendanceSessions, marksRecords, examSchedules, complaintAssignments] = await Promise.all([
+      prisma.class.count({ where: { departmentId: id, isArchived: false } }),
+      prisma.section.count({ where: { isArchived: false, class: { departmentId: id } } }),
+      prisma.subject.count({ where: { departmentId: id } }),
+      prisma.studentProfile.count({ where: { departmentId: id } }),
+      prisma.teacherProfile.count({ where: { departmentId: id } }),
+      prisma.attendanceSession.count({ where: { subject: { departmentId: id } } }),
+      prisma.marksRecord.count({ where: { subject: { departmentId: id } } }),
+      prisma.examSchedule.count({ where: { departmentId: id } }),
+      prisma.complaintAssignment.count({ where: { departmentId: id } }),
+    ]);
+
+    const totalDeps = classes + sections + subjects + students + teachers + attendanceSessions + marksRecords + examSchedules + complaintAssignments;
+    if (totalDeps > 0 && !confirmed) {
+      throw new ConflictError('Department has dependent records. Preview dependencies and confirm deletion (?confirm=true).');
+    }
+
+    const hasHistory = students > 0 || teachers > 0 || attendanceSessions > 0 || marksRecords > 0 || examSchedules > 0 || complaintAssignments > 0;
+    const now = new Date();
+
+    if (!hasHistory) {
+      await prisma.$transaction(async (tx) => {
+        await tx.subject.deleteMany({ where: { departmentId: id } });
+        await tx.class.deleteMany({ where: { departmentId: id } });
+        await tx.department.delete({ where: { id } });
+        await tx.accountAuditLog.create({
+          data: {
+            actorUserId: req.user?.id || null,
+            action: 'DEPARTMENT_DELETED',
+            details: `Hard-deleted unreferenced department ${dept.code} (${dept.name}). Removed ${classes} classes, ${sections} sections, ${subjects} subjects.`,
+          },
+        });
+      });
+      return sendSuccess(
+        res,
+        { id, strategy: 'HARD_DELETE', counts: { classes, sections, subjects } },
+        { message: `Department "${dept.name}" permanently deleted. Code "${dept.code}" is now free to reuse.` }
+      );
+    }
+
+    // Safe archival preserving ALL historical records & FKs while freeing unique code/name immediately
+    const suffix = `__arch_${Date.now()}`;
+    await prisma.$transaction(async (tx) => {
+      const deptClasses = await tx.class.findMany({ where: { departmentId: id, isArchived: false } });
+      for (const c of deptClasses) {
+        await tx.class.update({
+          where: { id: c.id },
+          data: { isArchived: true, archivedAt: now, originalName: c.originalName || c.name, name: `${c.name}${suffix}` },
+        });
+        await tx.section.updateMany({
+          where: { classId: c.id, isArchived: false },
+          data: { isArchived: true, archivedAt: now },
+        });
+      }
+      await tx.department.update({
+        where: { id },
+        data: {
+          isArchived: true,
+          archivedAt: now,
+          originalCode: dept.originalCode || dept.code,
+          originalName: dept.originalName || dept.name,
+          code: `${dept.code}${suffix}`,
+          name: `${dept.name}${suffix}`,
+        },
+      });
+      await tx.accountAuditLog.create({
+        data: {
+          actorUserId: req.user?.id || null,
+          action: 'DEPARTMENT_DELETED',
+          details: `Safely archived department ${dept.code} (${dept.name}) preserving historical data: ${students} students, ${teachers} teachers, ${classes} classes, ${sections} sections, ${subjects} subjects, ${attendanceSessions} sessions, ${marksRecords} marks, ${examSchedules} exams, ${complaintAssignments} complaint links. Original code/name released for reuse.`,
+        },
+      });
+    });
+
+    return sendSuccess(
+      res,
+      { id, strategy: 'SAFE_ARCHIVE_WITH_HISTORY', counts: { classes, sections, subjects, students, teachers, attendanceSessions, marksRecords, examSchedules, complaintAssignments } },
+      { message: `Department "${dept.name}" removed safely (historical records preserved). Code "${dept.code}" can now be reused.` }
+    );
   })
 );
 
@@ -348,16 +725,77 @@ router.put(
   })
 );
 
+router.get(
+  '/classes/:id/dependencies',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const cls = await prisma.class.findFirst({ where: { id, isArchived: false } });
+    if (!cls) throw new NotFoundError('Class not found.');
+    const [sections, subjects, enrollments, examSchedules, attendanceSessions, marksRecords] = await Promise.all([
+      prisma.section.count({ where: { classId: id, isArchived: false } }),
+      prisma.subject.count({ where: { classId: id } }),
+      prisma.studentEnrollment.count({ where: { classId: id } }),
+      prisma.examSchedule.count({ where: { classId: id } }),
+      prisma.attendanceSession.count({ where: { section: { classId: id } } }),
+      prisma.marksRecord.count({ where: { subject: { classId: id } } }),
+    ]);
+    const hasHistory = enrollments > 0 || examSchedules > 0 || attendanceSessions > 0 || marksRecords > 0;
+    return sendSuccess(res, {
+      entity: 'CLASS',
+      id,
+      name: cls.name,
+      counts: { sections, subjects, enrollments, examSchedules, attendanceSessions, marksRecords },
+      strategy: hasHistory ? 'SAFE_ARCHIVE_WITH_HISTORY' : 'HARD_DELETE',
+    });
+  })
+);
+
 router.delete(
   '/classes/:id',
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const confirmed = req.query.confirm === 'true';
     if (getDataMode() === 'demo-fallback') {
       demoStore.classes = demoStore.classes.filter((c) => c.id !== id);
       return sendSuccess(res, { id }, { message: 'Class deleted.' });
     }
-    await prisma.class.delete({ where: { id } });
-    return sendSuccess(res, { id }, { message: 'Class deleted.' });
+    const cls = await prisma.class.findFirst({ where: { id, isArchived: false } });
+    if (!cls) throw new NotFoundError('Class not found.');
+    const [sections, subjects, enrollments, examSchedules, attendanceSessions, marksRecords] = await Promise.all([
+      prisma.section.count({ where: { classId: id, isArchived: false } }),
+      prisma.subject.count({ where: { classId: id } }),
+      prisma.studentEnrollment.count({ where: { classId: id } }),
+      prisma.examSchedule.count({ where: { classId: id } }),
+      prisma.attendanceSession.count({ where: { section: { classId: id } } }),
+      prisma.marksRecord.count({ where: { subject: { classId: id } } }),
+    ]);
+    if (sections + subjects + enrollments + examSchedules + attendanceSessions + marksRecords > 0 && !confirmed) {
+      throw new ConflictError('Class has dependent records. Preview dependencies and confirm deletion (?confirm=true).');
+    }
+    const hasHistory = enrollments > 0 || examSchedules > 0 || attendanceSessions > 0 || marksRecords > 0;
+    if (!hasHistory) {
+      await prisma.$transaction(async (tx) => {
+        await tx.subject.deleteMany({ where: { classId: id } });
+        await tx.class.delete({ where: { id } });
+        await tx.accountAuditLog.create({
+          data: { actorUserId: req.user?.id || null, action: 'CLASS_DELETED', details: `Hard-deleted class ${cls.name} (${sections} sections, ${subjects} subjects).` },
+        });
+      });
+      return sendSuccess(res, { id, strategy: 'HARD_DELETE' }, { message: `Class "${cls.name}" deleted.` });
+    }
+    const suffix = `__arch_${Date.now()}`;
+    await prisma.$transaction(async (tx) => {
+      await tx.section.updateMany({ where: { classId: id, isArchived: false }, data: { isArchived: true, archivedAt: new Date() } });
+      await tx.class.update({ where: { id }, data: { isArchived: true, archivedAt: new Date(), originalName: cls.originalName || cls.name, name: `${cls.name}${suffix}` } });
+      await tx.accountAuditLog.create({
+        data: {
+          actorUserId: req.user?.id || null,
+          action: 'CLASS_DELETED',
+          details: `Safely archived class ${cls.name} preserving ${enrollments} enrollments, ${attendanceSessions} sessions, ${marksRecords} marks, ${examSchedules} exams.`,
+        },
+      });
+    });
+    return sendSuccess(res, { id, strategy: 'SAFE_ARCHIVE_WITH_HISTORY' }, { message: `Class "${cls.name}" removed safely (historical records preserved).` });
   })
 );
 
@@ -392,16 +830,60 @@ router.put(
   })
 );
 
+router.get(
+  '/sections/:id/dependencies',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const sec = await prisma.section.findFirst({ where: { id, isArchived: false } });
+    if (!sec) throw new NotFoundError('Section not found.');
+    const [enrollments, assignments, sessions] = await Promise.all([
+      prisma.studentEnrollment.count({ where: { sectionId: id } }),
+      prisma.teacherAssignment.count({ where: { sectionId: id } }),
+      prisma.attendanceSession.count({ where: { sectionId: id } }),
+    ]);
+    return sendSuccess(res, {
+      entity: 'SECTION',
+      id,
+      name: sec.name,
+      counts: { enrollments, assignments, attendanceSessions: sessions },
+      strategy: enrollments + sessions > 0 ? 'SAFE_ARCHIVE_WITH_HISTORY' : 'HARD_DELETE',
+    });
+  })
+);
+
 router.delete(
   '/sections/:id',
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const confirmed = req.query.confirm === 'true';
     if (getDataMode() === 'demo-fallback') {
       demoStore.sections = demoStore.sections.filter((s) => s.id !== id);
       return sendSuccess(res, { id }, { message: 'Section deleted.' });
     }
-    await prisma.section.delete({ where: { id } });
-    return sendSuccess(res, { id }, { message: 'Section deleted.' });
+    const sec = await prisma.section.findFirst({ where: { id, isArchived: false } });
+    if (!sec) throw new NotFoundError('Section not found.');
+    const [enrollments, assignments, sessions] = await Promise.all([
+      prisma.studentEnrollment.count({ where: { sectionId: id } }),
+      prisma.teacherAssignment.count({ where: { sectionId: id } }),
+      prisma.attendanceSession.count({ where: { sectionId: id } }),
+    ]);
+    if (enrollments + assignments + sessions > 0 && !confirmed) {
+      throw new ConflictError('Section has dependent records. Preview dependencies and confirm deletion (?confirm=true).');
+    }
+    if (enrollments + sessions === 0) {
+      await prisma.$transaction(async (tx) => {
+        await tx.teacherAssignment.deleteMany({ where: { sectionId: id } });
+        await tx.section.delete({ where: { id } });
+        await tx.accountAuditLog.create({ data: { actorUserId: req.user?.id || null, action: 'SECTION_DELETED', details: `Hard-deleted section ${sec.name}.` } });
+      });
+      return sendSuccess(res, { id, strategy: 'HARD_DELETE' }, { message: `Section "${sec.name}" deleted.` });
+    }
+    const suffix = `__arch_${Date.now()}`;
+    await prisma.$transaction(async (tx) => {
+      await tx.section.update({ where: { id }, data: { isArchived: true, archivedAt: new Date(), originalName: sec.originalName || sec.name, name: `${sec.name}${suffix}` } });
+      await tx.accountAuditLog.create({ data: { actorUserId: req.user?.id || null, action: 'SECTION_DELETED', details: `Safely archived section ${sec.name} preserving ${enrollments} enrollments and ${sessions} attendance sessions.` } });
+    });
+    return sendSuccess(res, { id, strategy: 'SAFE_ARCHIVE_WITH_HISTORY' }, { message: `Section "${sec.name}" removed safely (historical records preserved).` });
   })
 );
 
@@ -424,6 +906,43 @@ router.post(
       return sendSuccess(res, sub, { statusCode: 201, message: 'Subject added.' });
     }
     return sendSuccess(res, await prisma.subject.create({ data: req.body }), { statusCode: 201, message: 'Subject added.' });
+  })
+);
+
+router.put(
+  '/subjects/:id',
+  validateBody(
+    z.object({
+      code: z.string().trim().min(2).max(20).optional(),
+      name: z.string().trim().min(2).max(120).optional(),
+      credits: z.coerce.number().int().min(1).max(10).optional(),
+      semester: z.coerce.number().int().min(1).max(10).optional(),
+      departmentId: z.string().min(1).optional(),
+      classId: z.string().min(1).optional(),
+    })
+  ),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const sub = demoStore.subjects.find((x) => x.id === id);
+      if (!sub) throw new NotFoundError('Subject not found.');
+      Object.assign(sub, req.body);
+      await logAudit(req.user?.id, null, 'SUBJECT_UPDATED', `Updated subject ${sub.code}`);
+      return sendSuccess(res, sub, { message: 'Subject updated.' });
+    }
+    const existing = await prisma.subject.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundError('Subject not found.');
+    if (req.body.code && req.body.code.toLowerCase() !== existing.code.toLowerCase()) {
+      const dup = await prisma.subject.findFirst({ where: { code: { equals: req.body.code, mode: 'insensitive' }, NOT: { id } } });
+      if (dup) throw new ConflictError(`Subject code "${req.body.code}" already exists.`);
+    }
+    const updated = await prisma.subject.update({
+      where: { id },
+      data: req.body,
+      include: { department: true, class: true },
+    });
+    await logAudit(req.user?.id, null, 'SUBJECT_UPDATED', `Updated subject ${updated.code}`);
+    return sendSuccess(res, updated, { message: 'Subject updated.' });
   })
 );
 
@@ -510,24 +1029,114 @@ router.post(
       await logAudit(req.user?.id, null, 'OUTPASS_REVOKED', `Revoked ${op.outpassCode}: ${reason}`);
       return sendSuccess(res, op, { message: `Outpass ${op.outpassCode} revoked and active QR invalidated.` });
     }
-    const op = await prisma.outpassRequest.update({
+    const existing = await prisma.outpassRequest.findUnique({
       where: { id },
-      data: { status: 'CANCELLED', exitTokenEnc: null, returnTokenEnc: null, remarks: `Revoked by Admin: ${reason}` },
+      include: { studentProfile: { select: { userId: true } } },
+    });
+    if (!existing) throw new NotFoundError('Outpass not found.');
+    const now = new Date();
+    const exited = Boolean(existing.exitedAt || existing.exitVerifiedAt || existing.status === 'EXITED');
+    const op = await prisma.$transaction(async (tx) => {
+      const updated = await tx.outpassRequest.update({
+        where: { id },
+        data: {
+          // Never erase exit state if student already exited campus
+          status: exited ? existing.status : 'CANCELLED',
+          exitTokenEnc: null,
+          returnTokenEnc: exited ? existing.returnTokenEnc : null,
+          revokedAt: now,
+          revokedById: req.user?.id || null,
+          revokeReason: reason,
+          remarks: `Revoked by Admin: ${reason}`,
+          version: { increment: 1 },
+        },
+      });
+      await tx.outpassQRToken.updateMany({
+        where: {
+          outpassRequestId: id,
+          revokedAt: null,
+          usedAt: null,
+          ...(exited ? { stage: 'OUT_SCAN' } : {}),
+        },
+        data: { revokedAt: now, revokeReason: `Admin revocation: ${reason}` },
+      });
+      await tx.outpassStatusHistory.create({
+        data: {
+          outpassRequestId: id,
+          previousStatus: existing.status,
+          newStatus: updated.status,
+          changedById: req.user?.id || null,
+          changedByRole: req.user?.role || 'ADMIN',
+          reason: `Admin revocation: ${reason}`,
+        },
+      });
+      await tx.outpassAuditLog.create({
+        data: {
+          outpassRequestId: id,
+          action: exited ? 'OUTPASS_REVOKED_AFTER_EXIT' : 'OUTPASS_REVOKED',
+          previousState: existing.status,
+          newState: updated.status,
+          actorUserId: req.user?.id || null,
+          actorRole: req.user?.role || 'ADMIN',
+          reason,
+        },
+      });
+      return updated;
     });
     await logAudit(req.user?.id, null, 'OUTPASS_REVOKED', `Revoked ${op.outpassCode}: ${reason}`);
-    return sendSuccess(res, op, { message: `Outpass ${op.outpassCode} revoked and active QR invalidated.` });
+    return sendSuccess(res, op, {
+      message: exited
+        ? `Revocation logged for ${op.outpassCode}. Recorded exit history has been preserved.`
+        : `Outpass ${op.outpassCode} revoked and active QR invalidated.`,
+    });
   })
 );
 
 // ---------------------------------------------------------------------------
 // Admin Marks Edit + Audit Trail
 // ---------------------------------------------------------------------------
+const strictFiniteNumber = (label: string) =>
+  z.preprocess(
+    (v) => {
+      if (v === '' || v === null || v === undefined) return NaN;
+      if (typeof v === 'string' && v.trim() === '') return NaN;
+      return Number(v);
+    },
+    z.number({ invalid_type_error: `${label} must be a valid number.` }).finite(`${label} must be a valid finite number.`)
+  );
+
+const adminMarksEditSchema = z
+  .object({
+    marksObtained: strictFiniteNumber('Marks obtained').refine((n) => n >= 0, {
+      message: 'Marks obtained cannot be negative.',
+    }),
+    maxMarks: strictFiniteNumber('Maximum marks').refine((n) => n > 0, {
+      message: 'Maximum marks must be greater than 0.',
+    }),
+    reason: z.string().trim().min(5, 'Mandatory reason required for marks change (at least 5 characters).').max(400),
+  })
+  .superRefine((val, ctx) => {
+    if (val.marksObtained > val.maxMarks) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['marksObtained'],
+        message: `Marks obtained (${val.marksObtained}) cannot exceed maximum marks (${val.maxMarks}).`,
+      });
+    }
+  });
+
 router.put(
   '/marks/:id',
-  validateBody(z.object({ marksObtained: z.coerce.number().min(0), maxMarks: z.coerce.number().positive(), reason: z.string().min(5, 'Mandatory reason required for marks change.') })),
+  validateBody(adminMarksEditSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const { marksObtained, maxMarks, reason } = req.body;
+    if (!Number.isFinite(marksObtained) || !Number.isFinite(maxMarks) || maxMarks <= 0 || marksObtained < 0) {
+      throw new AppError('Invalid marks values provided.', 400);
+    }
+    if (marksObtained > maxMarks) {
+      throw new AppError(`Marks obtained (${marksObtained}) cannot exceed maximum marks (${maxMarks}).`, 400);
+    }
     const grade = computeGrade((marksObtained / maxMarks) * 100);
     if (getDataMode() === 'demo-fallback') {
       const m = demoStore.marks.find((x) => x.id === id);
@@ -594,7 +1203,18 @@ router.get(
 
 router.put(
   '/settings',
-  validateBody(z.object({ settings: z.array(z.object({ key: z.string(), value: z.string(), category: z.string().optional(), description: z.string().optional() })) })),
+  validateBody(
+    z.object({
+      settings: z.array(
+        z.object({
+          key: z.string(),
+          value: z.string(),
+          category: z.string().nullable().optional(),
+          description: z.string().nullable().optional(),
+        })
+      ),
+    })
+  ),
   asyncHandler(async (req, res) => {
     if (getDataMode() === 'demo-fallback') {
       for (const s of req.body.settings) {
@@ -615,6 +1235,7 @@ router.put(
       )
     );
     await logAudit(req.user?.id, null, 'SETTINGS_UPDATED', `Updated ${req.body.settings.length} platform settings.`);
+    invalidateOutpassPolicyCache();
     return sendSuccess(res, await prisma.platformSetting.findMany({ orderBy: [{ category: 'asc' }, { key: 'asc' }] }), { message: 'Platform settings saved.' });
   })
 );

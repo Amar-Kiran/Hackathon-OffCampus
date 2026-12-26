@@ -6,7 +6,7 @@ import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { generateCode, sendSuccess } from '../../utils/apiResponse';
-import { AppError, NotFoundError } from '../../utils/errors';
+import { AppError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { createNotificationsForRoles, createNotificationsForUsers } from '../notifications/notifications.service';
 
 const router = Router();
@@ -26,7 +26,7 @@ const CATEGORIES = [
 const STATUSES = ['SUBMITTED', 'PENDING', 'ASSIGNED', 'IN_PROGRESS', 'RESOLVED', 'REJECTED'] as const;
 
 const createComplaintSchema = z.object({
-  studentProfileId: z.string().min(1),
+  studentProfileId: z.string().min(1).optional(),
   title: z.string().min(4).max(160),
   description: z.string().min(10).max(1500),
   category: z.enum(CATEGORIES),
@@ -70,7 +70,9 @@ router.get(
       req.user?.role === 'STUDENT'
         ? req.user.studentProfileId || ''
         : String(req.query.studentProfileId || '').trim();
-    const category = String(req.query.category || '').trim();
+    // Wardens are strictly restricted to HOSTEL complaints only (enforced on backend)
+    const isWarden = req.user?.role === 'WARDEN';
+    const category = isWarden ? 'HOSTEL' : String(req.query.category || '').trim();
     const status = String(req.query.status || '').trim();
     const departmentId = String(req.query.departmentId || '').trim();
     const search = String(req.query.search || '').trim().toLowerCase();
@@ -150,8 +152,11 @@ router.post(
     const { title, description, category, location, attachment } = req.body;
     const studentProfileId =
       req.user?.role === 'STUDENT'
-        ? req.user.studentProfileId || req.body.studentProfileId
+        ? req.user.studentProfileId
         : req.body.studentProfileId;
+    if (!studentProfileId) {
+      throw new AppError('Student profile is required.', 400);
+    }
     const complaintCode = generateCode('CMP');
     const now = new Date();
 
@@ -311,6 +316,9 @@ router.patch(
     if (getDataMode() === 'demo-fallback') {
       const c = demoStore.complaints.find((x) => x.id === id);
       if (!c) throw new NotFoundError('Complaint not found.');
+      if (req.user?.role === 'WARDEN' && c.category !== 'HOSTEL') {
+        throw new ForbiddenError('Wardens can only manage hostel complaints.');
+      }
       c.status = status;
       if (rejectionReason) c.rejectionReason = rejectionReason;
       if (resolutionNotes) c.resolutionNotes = resolutionNotes;
@@ -329,11 +337,15 @@ router.patch(
     const updated = await prisma.$transaction(async (tx) => {
       const c = await tx.complaint.findUnique({ where: { id } });
       if (!c) throw new NotFoundError('Complaint not found.');
+      if (req.user?.role === 'WARDEN' && c.category !== 'HOSTEL') {
+        throw new ForbiddenError('Wardens can only manage hostel complaints.');
+      }
       await tx.complaintUpdate.create({
         data: {
           complaintId: id,
-          actorName: actorName || 'Staff',
-          actorRole: actorRole || req.roleContext?.role || 'ADMIN',
+          actorUserId: req.user?.id || null,
+          actorName: req.user?.fullName || actorName || 'Staff',
+          actorRole: req.user?.role || actorRole || 'ADMIN',
           status,
           message: message || rejectionReason || resolutionNotes || `Status updated to ${status}.`,
         },
@@ -376,10 +388,16 @@ router.post(
     if (getDataMode() === 'demo-fallback') {
       const c = demoStore.complaints.find((x) => x.id === id);
       if (!c) throw new NotFoundError('Complaint not found.');
+      if (req.user?.role === 'WARDEN' && c.category !== 'HOSTEL') {
+        throw new ForbiddenError('Wardens can only respond to hostel complaints.');
+      }
+      if (req.user?.role === 'STUDENT' && c.studentProfileId !== req.user.studentProfileId) {
+        throw new ForbiddenError('You can only comment on your own complaints.');
+      }
       const u = {
         id: demoStore.makeId('cu'),
-        actorName: actorName || 'Campus Staff',
-        actorRole: actorRole || req.roleContext?.role || 'ADMIN',
+        actorName: req.user?.fullName || actorName || 'Campus Staff',
+        actorRole: req.user?.role || actorRole || 'ADMIN',
         status: c.status,
         message,
         createdAt: now.toISOString(),
@@ -390,11 +408,18 @@ router.post(
 
     const c = await prisma.complaint.findUnique({ where: { id } });
     if (!c) throw new NotFoundError('Complaint not found.');
+    if (req.user?.role === 'WARDEN' && c.category !== 'HOSTEL') {
+      throw new ForbiddenError('Wardens can only respond to hostel complaints.');
+    }
+    if (req.user?.role === 'STUDENT' && c.studentProfileId !== req.user.studentProfileId) {
+      throw new ForbiddenError('You can only comment on your own complaints.');
+    }
     const u = await prisma.complaintUpdate.create({
       data: {
         complaintId: id,
-        actorName: actorName || 'Campus Staff',
-        actorRole: actorRole || req.roleContext?.role || 'ADMIN',
+        actorUserId: req.user?.id || null,
+        actorName: req.user?.fullName || actorName || 'Campus Staff',
+        actorRole: req.user?.role || actorRole || 'ADMIN',
         status: c.status,
         message,
       },

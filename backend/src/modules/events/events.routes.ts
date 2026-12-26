@@ -29,6 +29,13 @@ const eventSchema = z.object({
 
 const registerSchema = z.object({
   userId: z.string().min(1).optional(),
+  participantName: z.string().trim().min(2, 'Full name is required (min 2 characters).').max(120),
+  studentIdCode: z.string().trim().min(2, 'Student ID / Roll Number is required.').max(60),
+  department: z.string().trim().min(2, 'Department is required.').max(100),
+  year: z.string().trim().min(1, 'Year / Class is required.').max(60),
+  email: z.string().trim().email('A valid email address is required.'),
+  phone: z.string().trim().min(7, 'A valid contact phone number is required.').max(30),
+  notes: z.string().trim().max(400).optional(),
 });
 
 router.get(
@@ -142,12 +149,107 @@ router.delete(
   })
 );
 
+// Admin: view registered students for a specific event (with search & filters)
+router.get(
+  '/:id/registrations',
+  requireRoles('ADMIN'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const department = String(req.query.department || '').trim().toLowerCase();
+    const year = String(req.query.year || '').trim().toLowerCase();
+
+    if (getDataMode() === 'demo-fallback') {
+      const event = demoStore.events.find((e) => e.id === id);
+      if (!event) throw new NotFoundError('Event not found.');
+      const regs = demoStore.eventRegistrations
+        .filter((r) => r.eventId === id && r.status === 'REGISTERED')
+        .map((r: any) => {
+          const u = demoStore.users.find((x) => x.id === r.userId);
+          const sp = demoStore.studentProfiles.find((s) => s.userId === r.userId);
+          const dept = sp ? demoStore.departments.find((d) => d.id === sp.departmentId) : null;
+          return {
+            id: r.id,
+            eventId: r.eventId,
+            userId: r.userId,
+            participantName: r.participantName || u?.fullName || 'Student',
+            studentIdCode: r.studentIdCode || sp?.studentId || '—',
+            department: r.department || dept?.code || '—',
+            year: r.year || (sp ? `Year ${sp.year}` : '—'),
+            email: r.email || u?.email || '—',
+            phone: r.phone || u?.phone || '—',
+            notes: r.notes || '',
+            status: r.status,
+            registeredAt: r.registeredAt,
+          };
+        })
+        .filter((r) => {
+          if (search && !`${r.participantName} ${r.studentIdCode} ${r.email}`.toLowerCase().includes(search)) return false;
+          if (department && !r.department.toLowerCase().includes(department)) return false;
+          if (year && !r.year.toLowerCase().includes(year)) return false;
+          return true;
+        });
+      return sendSuccess(res, { event, totalCount: regs.length, registrations: regs });
+    }
+
+    const event = await prisma.event.findUnique({ where: { id } });
+    if (!event) throw new NotFoundError('Event not found.');
+    const rawRegs = await prisma.eventRegistration.findMany({
+      where: { eventId: id, status: 'REGISTERED' },
+      include: {
+        user: {
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+            phone: true,
+            studentProfile: {
+              select: {
+                studentId: true,
+                year: true,
+                department: { select: { code: true, name: true } },
+                enrollments: { include: { class: { select: { name: true } } }, take: 1 },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { registeredAt: 'desc' },
+    });
+
+    const registrations = rawRegs
+      .map((r) => ({
+        id: r.id,
+        eventId: r.eventId,
+        userId: r.userId,
+        participantName: r.participantName || r.user.fullName,
+        studentIdCode: r.studentIdCode || r.user.studentProfile?.studentId || '—',
+        department: r.department || r.user.studentProfile?.department?.code || '—',
+        year: r.year || r.user.studentProfile?.enrollments?.[0]?.class?.name || (r.user.studentProfile?.year ? `Year ${r.user.studentProfile.year}` : '—'),
+        email: r.email || r.user.email,
+        phone: r.phone || r.user.phone || '—',
+        notes: r.notes || '',
+        status: r.status,
+        registeredAt: r.registeredAt,
+      }))
+      .filter((r) => {
+        if (search && !`${r.participantName} ${r.studentIdCode} ${r.email}`.toLowerCase().includes(search)) return false;
+        if (department && !r.department.toLowerCase().includes(department)) return false;
+        if (year && !r.year.toLowerCase().includes(year)) return false;
+        return true;
+      });
+
+    return sendSuccess(res, { event, totalCount: rawRegs.length, filteredCount: registrations.length, registrations });
+  })
+);
+
 router.post(
   '/:id/register',
   validateBody(registerSchema),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const userId = req.user?.role === 'ADMIN' && req.body.userId ? req.body.userId : req.user!.id;
+    const { participantName, studentIdCode, department, year, email, phone, notes } = req.body;
 
     if (getDataMode() === 'demo-fallback') {
       const event = demoStore.events.find((e) => e.id === id);
@@ -170,6 +272,13 @@ router.post(
         id: demoStore.makeId('ereg'),
         eventId: id,
         userId,
+        participantName,
+        studentIdCode,
+        department,
+        year,
+        email,
+        phone,
+        notes: notes || null,
         status: 'REGISTERED' as const,
         registeredAt: new Date().toISOString(),
       };
@@ -177,25 +286,38 @@ router.post(
       return sendSuccess(res, reg, { statusCode: 201, message: `Registered for ${event.title}!` });
     }
 
-    const event = await prisma.event.findUnique({
-      where: { id },
-      include: { registrations: { where: { status: 'REGISTERED' } } },
+    const reg = await prisma.$transaction(async (tx) => {
+      const event = await tx.event.findUnique({
+        where: { id },
+        include: { registrations: { where: { status: 'REGISTERED' } } },
+      });
+      if (!event) throw new NotFoundError('Event not found.');
+      if (event.status !== 'PUBLISHED') throw new AppError('Registrations are closed for this event.', 400);
+      if (event.registrationDeadline && Date.now() > event.registrationDeadline.getTime()) {
+        throw new AppError('The registration deadline for this event has passed.', 400);
+      }
+      const existing = event.registrations.find((r) => r.userId === userId);
+      if (existing) throw new ConflictError('You are already registered for this event.');
+      if (event.maxParticipants && event.registrations.length >= event.maxParticipants) {
+        throw new AppError('This event has reached maximum capacity.', 400);
+      }
+      const created = await tx.eventRegistration.create({
+        data: {
+          eventId: id,
+          userId,
+          participantName,
+          studentIdCode,
+          department,
+          year,
+          email: email.toLowerCase(),
+          phone,
+          notes: notes || null,
+          status: 'REGISTERED',
+        },
+      });
+      return { created, eventTitle: event.title };
     });
-    if (!event) throw new NotFoundError('Event not found.');
-    if (event.status !== 'PUBLISHED') throw new AppError('Registrations are closed for this event.', 400);
-    if (event.registrationDeadline && Date.now() > event.registrationDeadline.getTime()) {
-      throw new AppError('The registration deadline for this event has passed.', 400);
-    }
-    if (event.maxParticipants && event.registrations.length >= event.maxParticipants) {
-      throw new AppError('This event has reached maximum capacity.', 400);
-    }
-    const existing = event.registrations.find((r) => r.userId === userId);
-    if (existing) throw new ConflictError('You are already registered for this event.');
-
-    const reg = await prisma.eventRegistration.create({
-      data: { eventId: id, userId, status: 'REGISTERED' },
-    });
-    return sendSuccess(res, reg, { statusCode: 201, message: `Registered for ${event.title}!` });
+    return sendSuccess(res, reg.created, { statusCode: 201, message: `Registered for ${reg.eventTitle}!` });
   })
 );
 

@@ -85,10 +85,17 @@ export function OutpassVerificationHistoryPage({ mode = 'guard' }: { mode?: 'gua
           ) : (
             <Select value={verificationStatus} onChange={(e) => setVerificationStatus(e.target.value)}>
               <option value="">All Results</option>
-              <option value="VALID">Valid</option>
+              <option value="VALID">Valid (QR)</option>
+              <option value="MANUAL_VERIFIED">Manual Verified</option>
+              <option value="LATE_RETURN">Late Return</option>
               <option value="EXPIRED">Expired</option>
+              <option value="REVOKED">Revoked</option>
+              <option value="EARLY_EXIT">Early Exit Blocked</option>
               <option value="REJECTED">Rejected</option>
               <option value="ALREADY_EXITED">Already Exited</option>
+              <option value="ALREADY_RETURNED">Already Returned</option>
+              <option value="NO_EXIT_FOUND">No Exit Found</option>
+              <option value="INVALID">Invalid</option>
             </Select>
           )}
         </div>
@@ -110,6 +117,7 @@ export function OutpassVerificationHistoryPage({ mode = 'guard' }: { mode?: 'gua
                   <th className="py-2 pr-3 font-semibold">Destination</th>
                   <th className="py-2 pr-3 font-semibold">Type</th>
                   <th className="py-2 pr-3 font-semibold">Result</th>
+                  <th className="py-2 pr-3 font-semibold">Method / Gate</th>
                   <th className="py-2 pr-3 font-semibold">Security Guard</th>
                   <th className="py-2 pr-3 font-semibold">Verified At</th>
                   <th className="py-2 font-semibold">Notes</th>
@@ -125,7 +133,26 @@ export function OutpassVerificationHistoryPage({ mode = 'guard' }: { mode?: 'gua
                     </td>
                     <td className="py-3 pr-3 text-slate-600">{v.outpass?.destination || '—'}</td>
                     <td className="py-3 pr-3"><StatusBadge status={v.verificationType} /></td>
-                    <td className="py-3 pr-3"><StatusBadge status={v.verificationStatus === 'VALID' ? 'APPROVED' : 'REJECTED'} /></td>
+                    <td className="py-3 pr-3">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                          v.verificationStatus === 'VALID' || v.verificationStatus === 'MANUAL_VERIFIED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : v.verificationStatus === 'LATE_RETURN'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {v.verificationStatus}
+                      </span>
+                      {v.lateMinutes ? (
+                        <span className="ml-1 text-[10px] font-bold text-amber-700">+{v.lateMinutes}m</span>
+                      ) : null}
+                    </td>
+                    <td className="py-3 pr-3 text-slate-600">
+                      <p className="font-semibold text-slate-800">{v.verificationMethod || 'QR'}</p>
+                      <p className="text-[11px] text-slate-400">{v.gateLocation || v.guard?.gateLocation || '—'}</p>
+                    </td>
                     <td className="py-3 pr-3">
                       <p className="font-semibold text-slate-800">{v.verifiedByName}</p>
                       {v.guard?.guardId && <p className="text-[11px] text-slate-400">{v.guard.guardId} · {v.guard.gateLocation}</p>}

@@ -118,18 +118,34 @@ export function TeacherMarksPage() {
     setScores(map);
   }, [marksQuery.data]);
 
+  const maxMarksVal = Number(activeExam?.maxMarks);
+  const hasValidExamMax = Number.isFinite(maxMarksVal) && maxMarksVal > 0;
+
+  const getRowError = (raw?: string): string | null => {
+    if (raw === undefined || raw.trim() === '') return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 'Must be a valid number';
+    if (n < 0) return 'Cannot be negative';
+    if (hasValidExamMax && n > maxMarksVal) return `Cannot exceed ${maxMarksVal}`;
+    return null;
+  };
+
   const saveMutation = useMutation({
     mutationFn: async () => {
+      if (!hasValidExamMax) throw new Error('Selected examination has no valid maximum marks configuration.');
       const students = studentsQuery.data || [];
-      const entries = students
-        .filter((s: any) => scores[s.id]?.marksObtained !== undefined && scores[s.id]?.marksObtained !== '')
-        .map((s: any) => ({
-          studentProfileId: s.id,
-          marksObtained: Number(scores[s.id].marksObtained),
-          maxMarks: Number(activeExam?.maxMarks || 50),
-          remarks: scores[s.id].remarks || '',
-        }));
-      if (!entries.length) throw new Error('Enter marks for at least one student.');
+      const filled = students.filter((s: any) => scores[s.id]?.marksObtained !== undefined && scores[s.id]?.marksObtained.trim() !== '');
+      if (!filled.length) throw new Error('Enter marks for at least one student.');
+      for (const s of filled) {
+        const err = getRowError(scores[s.id]?.marksObtained);
+        if (err) throw new Error(`${s.user?.fullName || s.studentId}: ${err}.`);
+      }
+      const entries = filled.map((s: any) => ({
+        studentProfileId: s.id,
+        marksObtained: Number(scores[s.id].marksObtained.trim()),
+        maxMarks: maxMarksVal,
+        remarks: scores[s.id].remarks || '',
+      }));
       return (
         await api.post('/marks/bulk', {
           teacherProfileId,
@@ -151,6 +167,7 @@ export function TeacherMarksPage() {
   }
 
   const students = (studentsQuery.data || []).filter((s: any) => s.departmentId === teacherQuery.data?.teacher?.departmentId);
+  const anyRowInvalid = students.some((s: any) => Boolean(getRowError(scores[s.id]?.marksObtained)));
 
   return (
     <div className="space-y-6">
@@ -158,7 +175,7 @@ export function TeacherMarksPage() {
         title="Marks Updation"
         description="Teachers can update marks strictly for their assigned classes and subjects."
         actions={
-          <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+          <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || marksQuery.isFetching || anyRowInvalid || !hasValidExamMax}>
             <Save className="h-4 w-4" /> Save Marks Sheet
           </Button>
         }
@@ -193,22 +210,26 @@ export function TeacherMarksPage() {
             <thead className="border-b border-slate-200 text-slate-500">
               <tr>
                 <th className="py-2 pr-4 font-semibold">Student</th>
-                <th className="py-2 pr-4 font-semibold">Marks (/{activeExam?.maxMarks || 50})</th>
+                <th className="py-2 pr-4 font-semibold">Marks (/{hasValidExamMax ? maxMarksVal : '—'})</th>
                 <th className="py-2 font-semibold">Remarks</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {students.map((st: any) => (
+              {students.map((st: any) => {
+                const rowErr = getRowError(scores[st.id]?.marksObtained);
+                return (
                 <tr key={st.id}>
                   <td className="py-3 pr-4">
                     <p className="font-bold text-slate-900">{st.user?.fullName}</p>
                     <p className="text-[11px] text-slate-500">{st.studentId}</p>
                   </td>
-                  <td className="py-3 pr-4 w-36">
+                  <td className="py-3 pr-4 w-44">
                     <Input
                       type="number"
                       min={0}
-                      max={activeExam?.maxMarks || 50}
+                      max={hasValidExamMax ? maxMarksVal : undefined}
+                      step="any"
+                      disabled={marksQuery.isFetching}
                       value={scores[st.id]?.marksObtained ?? ''}
                       onChange={(e) =>
                         setScores((prev) => ({
@@ -216,11 +237,14 @@ export function TeacherMarksPage() {
                           [st.id]: { marksObtained: e.target.value, remarks: prev[st.id]?.remarks || '' },
                         }))
                       }
+                      className={rowErr ? 'border-rose-400' : ''}
                       placeholder="0"
                     />
+                    {rowErr && <p className="mt-0.5 text-[10px] font-semibold text-rose-600">{rowErr}</p>}
                   </td>
                   <td className="py-3">
                     <Input
+                      disabled={marksQuery.isFetching}
                       value={scores[st.id]?.remarks ?? ''}
                       onChange={(e) =>
                         setScores((prev) => ({
@@ -232,7 +256,7 @@ export function TeacherMarksPage() {
                     />
                   </td>
                 </tr>
-              ))}
+              );})}
             </tbody>
           </table>
         </div>

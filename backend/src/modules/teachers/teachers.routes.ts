@@ -42,6 +42,9 @@ router.get(
   '/:id/dashboard',
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    if (req.user?.role === 'TEACHER' && req.user.teacherProfileId !== id) {
+      throw new ForbiddenError('You can only view your own teacher dashboard.');
+    }
 
     if (getDataMode() === 'demo-fallback') {
       const tp = demoStore.teacherProfiles.find((t) => t.id === id) || demoStore.teacherProfiles[0];

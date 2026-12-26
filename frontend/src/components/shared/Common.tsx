@@ -47,8 +47,8 @@ export function StatCard({
     <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-card transition-shadow hover:shadow-elevated">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{value}</p>
+          <p className="min-h-[2rem] text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
+          <p className="mt-1 text-2xl font-bold text-slate-900">{value}</p>
           {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
         </div>
         <div className={cn('rounded-xl p-2.5', tones[tone])}>

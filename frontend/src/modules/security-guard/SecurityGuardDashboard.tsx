@@ -154,7 +154,7 @@ export function SecurityGuardDashboard() {
                       <StatusBadge status={v.verificationType} />
                     </td>
                     <td className="py-2.5 pr-3">
-                      <StatusBadge status={v.verificationStatus === 'VALID' ? 'APPROVED' : 'REJECTED'} />
+                      <VerificationResultBadge status={v.verificationStatus} />
                     </td>
                     <td className="py-2.5 pr-3 text-slate-600">{v.verifiedByName}</td>
                     <td className="py-2.5 text-slate-500 whitespace-nowrap">{formatDateTime(v.verifiedAt)}</td>
@@ -166,5 +166,34 @@ export function SecurityGuardDashboard() {
         )}
       </Card>
     </div>
+  );
+}
+
+const VERIFICATION_LABELS: Record<string, { label: string; style: string }> = {
+  VALID: { label: 'Valid (QR)', style: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  MANUAL_VERIFIED: { label: 'Manual Verified', style: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  LATE_RETURN: { label: 'Late Return', style: 'bg-amber-100 text-amber-800 border-amber-200' },
+  INVALID: { label: 'Invalid QR', style: 'bg-rose-100 text-rose-800 border-rose-200' },
+  EXPIRED: { label: 'Expired QR', style: 'bg-rose-100 text-rose-800 border-rose-200' },
+  EARLY_EXIT: { label: 'Early Exit Blocked', style: 'bg-amber-100 text-amber-900 border-amber-300' },
+  ALREADY_EXITED: { label: 'Already Exited', style: 'bg-rose-100 text-rose-800 border-rose-200' },
+  ALREADY_RETURNED: { label: 'Already Returned', style: 'bg-slate-100 text-slate-700 border-slate-300' },
+  NO_EXIT_FOUND: { label: 'No Valid Exit Found', style: 'bg-rose-100 text-rose-800 border-rose-200' },
+  REVOKED: { label: 'Revoked Outpass', style: 'bg-rose-100 text-rose-800 border-rose-200' },
+  REJECTED: { label: 'Rejected Outpass', style: 'bg-rose-100 text-rose-800 border-rose-200' },
+  CANCELLED: { label: 'Cancelled Outpass', style: 'bg-slate-100 text-slate-700 border-slate-300' },
+  RATE_LIMITED: { label: 'Rate Limited', style: 'bg-rose-100 text-rose-800 border-rose-200' },
+};
+
+function VerificationResultBadge({ status }: { status?: string }) {
+  const key = (status || '').toUpperCase();
+  const meta = VERIFICATION_LABELS[key] || {
+    label: status || 'Unknown',
+    style: 'bg-slate-100 text-slate-700 border-slate-200',
+  };
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${meta.style}`}>
+      {meta.label}
+    </span>
   );
 }

@@ -24,13 +24,13 @@ export function WardenDashboard() {
         imageUrl={dashboardContent?.heroImageUrl || '/images/campus-hero.jpg'}
         badge="Chief Warden Office"
         title="Hostel & Outpass Command Center"
-        subtitle="Review pending student outpasses, verify approved digital exit passes, and resolve hostel complaints."
+        subtitle="Review pending student outpasses, approve or reject requests, and resolve hostel complaints."
         rightSlot={
           <Link
-            to="/warden/verify"
+            to="/warden/monitoring"
             className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-navy-900 shadow-sm hover:bg-slate-100"
           >
-            <ShieldCheck className="h-4 w-4" /> Verify Outpass QR
+            <ShieldCheck className="h-4 w-4" /> Monitor Outpasses
           </Link>
         }
       />

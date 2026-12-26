@@ -11,6 +11,16 @@ import { createNotificationsForUsers } from '../notifications/notifications.serv
 
 const router = Router();
 
+const strictNum = (label: string) =>
+  z.preprocess(
+    (v) => {
+      if (v === '' || v === null || v === undefined) return NaN;
+      if (typeof v === 'string' && v.trim() === '') return NaN;
+      return Number(v);
+    },
+    z.number({ invalid_type_error: `${label} must be a valid number.` }).finite(`${label} must be a valid finite number.`)
+  );
+
 const bulkMarksSchema = z.object({
   teacherProfileId: z.string().optional(),
   examinationId: z.string().min(1),
@@ -19,8 +29,12 @@ const bulkMarksSchema = z.object({
     .array(
       z.object({
         studentProfileId: z.string().min(1),
-        marksObtained: z.coerce.number().min(0),
-        maxMarks: z.coerce.number().positive().default(50),
+        marksObtained: strictNum('Marks obtained').refine((n) => n >= 0, {
+          message: 'Marks obtained cannot be negative.',
+        }),
+        maxMarks: strictNum('Maximum marks')
+          .refine((n) => n > 0, { message: 'Maximum marks must be greater than 0.' })
+          .optional(),
         remarks: z.string().max(250).optional(),
       })
     )
@@ -96,11 +110,31 @@ router.post(
         ? req.user.teacherProfileId || undefined
         : req.body.teacherProfileId;
 
-    for (const e of entries) {
-      if (e.marksObtained > e.maxMarks) {
-        throw new AppError(`Marks obtained (${e.marksObtained}) cannot exceed max marks (${e.maxMarks}).`, 400);
-      }
+    // Resolve authoritative maxMarks from Examination configuration when available
+    let configuredMaxMarks: number | null = null;
+    if (getDataMode() === 'demo-fallback') {
+      const ex = demoStore.examinations.find((x) => x.id === examinationId);
+      configuredMaxMarks = ex?.maxMarks ?? null;
+    } else {
+      const ex = await prisma.examination.findUnique({ where: { id: examinationId }, select: { maxMarks: true } });
+      if (!ex) throw new NotFoundError('Examination not found.');
+      configuredMaxMarks = ex.maxMarks;
     }
+
+    const normalizedEntries = entries.map((e: any) => {
+      const maxMarks = e.maxMarks !== undefined ? Number(e.maxMarks) : Number(configuredMaxMarks);
+      const marksObtained = Number(e.marksObtained);
+      if (!Number.isFinite(maxMarks) || maxMarks <= 0) {
+        throw new AppError('Maximum marks must be a valid positive number.', 400);
+      }
+      if (!Number.isFinite(marksObtained) || marksObtained < 0) {
+        throw new AppError('Marks obtained must be a valid non-negative number.', 400);
+      }
+      if (marksObtained > maxMarks) {
+        throw new AppError(`Marks obtained (${marksObtained}) cannot exceed max marks (${maxMarks}).`, 400);
+      }
+      return { ...e, marksObtained, maxMarks };
+    });
 
     if (getDataMode() === 'demo-fallback') {
       const exam = demoStore.examinations.find((x) => x.id === examinationId);
@@ -118,7 +152,7 @@ router.post(
         }
       }
 
-      const saved = entries.map((e: any) => {
+      const saved = normalizedEntries.map((e: any) => {
         const grade = computeGrade((e.marksObtained / e.maxMarks) * 100);
         const existing = demoStore.marks.find(
           (m) =>
@@ -148,20 +182,16 @@ router.post(
         demoStore.marks.push(created);
         return created;
       });
-      const spRows = await prisma.studentProfile.findMany({
-      where: { id: { in: entries.map((e: any) => e.studentProfileId) } },
-      select: { userId: true },
-    });
-    await createNotificationsForUsers(
-      spRows.map((r) => r.userId),
-      {
+      const targetUserIds = entries
+        .map((e: any) => demoStore.studentProfiles.find((s) => s.id === e.studentProfileId)?.userId)
+        .filter((id: string | undefined): id is string => Boolean(id));
+      await createNotificationsForUsers(targetUserIds, {
         title: 'Marks Published / Updated',
         message: 'New examination marks have been posted to your Marks sheet.',
         category: 'MARKS',
         linkPath: '/student/marks',
-      }
-    );
-    return sendSuccess(res, saved, { message: `Saved marks for ${saved.length} student(s).` });
+      });
+      return sendSuccess(res, saved, { message: `Saved marks for ${saved.length} student(s).` });
     }
 
     if (req.user?.role === 'TEACHER') {
@@ -175,7 +205,7 @@ router.post(
     }
 
     const saved = await prisma.$transaction(
-      entries.map((e: any) => {
+      normalizedEntries.map((e: any) => {
         const grade = computeGrade((e.marksObtained / e.maxMarks) * 100);
         return prisma.marksRecord.upsert({
           where: {

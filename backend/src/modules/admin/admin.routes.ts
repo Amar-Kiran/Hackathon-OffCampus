@@ -7,9 +7,16 @@ import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
 import { hashPassword } from '../../utils/crypto';
 import { ConflictError, NotFoundError } from '../../utils/errors';
+import { generateDefaultStaffPassword, generateUniqueStudentCredentials } from '../../utils/credentials';
 import { queryVerifications } from '../securityGuard/securityGuard.routes';
+import bulkStudentsRouter from './bulkStudents.routes';
+import exportsRouter from './exports.routes';
 
 const router = Router();
+
+// Mount bulk student upload & 16-dataset export engines (all protected by ADMIN role in app.ts)
+router.use('/students', bulkStudentsRouter);
+router.use('/exports', exportsRouter);
 
 const contentSchema = z.object({
   campusName: z.string().min(2).max(120).optional(),
@@ -33,27 +40,39 @@ const bannerSchema = z.object({
 });
 
 const createStudentSchema = z.object({
-  fullName: z.string().min(2),
-  email: z.string().email(),
-  phone: z.string().optional(),
-  studentId: z.string().min(3),
-  departmentId: z.string().min(1),
-  year: z.coerce.number().int().min(1).max(5),
-  semester: z.coerce.number().int().min(1).max(10),
+  fullName: z.string().trim().min(2, 'Student name must be at least 2 characters.').max(120),
+  email: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v ? v.toLowerCase() : ''))
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), {
+      message: 'Please provide a valid email address or leave blank to auto-generate.',
+    }),
+  phone: z.string().trim().max(30).optional(),
+  studentId: z.string().trim().min(2, 'Student ID / Roll Number is required.').max(40),
+  departmentId: z.string().min(1, 'Department is required.'),
+  year: z.coerce.number().int().min(1).max(5).default(1),
+  semester: z.coerce.number().int().min(1).max(10).default(1),
   sectionId: z.string().optional(),
-  hostelBlock: z.string().optional(),
-  hostelRoom: z.string().optional(),
+  hostelBlock: z.string().max(80).optional(),
+  hostelRoom: z.string().max(30).optional(),
+  guardianName: z.string().max(100).optional(),
+  guardianPhone: z.string().max(30).optional(),
+  bloodGroup: z.string().max(10).optional(),
+  address: z.string().max(300).optional(),
 });
 
 const createTeacherSchema = z.object({
-  fullName: z.string().min(2),
-  email: z.string().email(),
-  phone: z.string().optional(),
-  employeeId: z.string().min(3),
+  fullName: z.string().trim().min(2).max(120),
+  email: z.string().trim().email(),
+  phone: z.string().trim().max(30).optional(),
+  employeeId: z.string().trim().min(2).max(40),
   departmentId: z.string().min(1),
-  designation: z.string().min(2),
-  officeRoom: z.string().optional(),
-  specialization: z.string().optional(),
+  designation: z.string().trim().min(2).max(100),
+  officeRoom: z.string().max(40).optional(),
+  specialization: z.string().max(160).optional(),
+  initialPassword: z.string().min(8).optional(),
 });
 
 const createDeptSchema = z.object({
@@ -140,10 +159,12 @@ router.get(
       prisma.studentProfile.count(),
       prisma.teacherProfile.count(),
       prisma.department.count(),
-      prisma.attendanceRecord.findMany({ select: { status: true, source: true } }),
+      prisma.attendanceRecord.findMany({
+        select: { status: true, source: true, studentProfileId: true },
+      }),
       prisma.complaint.findMany({ select: { category: true, status: true } }),
       prisma.outpassRequest.findMany({
-        where: { status: 'PENDING' },
+        where: { status: 'PENDING', deletedAt: null },
         include: { studentProfile: { include: { user: true } } },
         take: 4,
       }),
@@ -151,6 +172,34 @@ router.get(
       prisma.announcement.findMany({ orderBy: { publishedAt: 'desc' }, take: 4 }),
       prisma.dashboardContent.findUnique({ where: { key: 'main' } }),
     ]);
+
+    const perStudent = new Map<string, { present: number; total: number }>();
+    for (const rec of allRecords) {
+      const cur = perStudent.get(rec.studentProfileId) || { present: 0, total: 0 };
+      cur.total += 1;
+      if (rec.status === 'PRESENT') cur.present += 1;
+      perStudent.set(rec.studentProfileId, cur);
+    }
+    const lowIds = [...perStudent.entries()]
+      .filter(([, s]) => s.total > 0 && (s.present / s.total) * 100 < 75)
+      .map(([id]) => id);
+    const lowProfiles = lowIds.length
+      ? await prisma.studentProfile.findMany({
+          where: { id: { in: lowIds } },
+          include: { user: { select: { fullName: true } } },
+        })
+      : [];
+    const lowAttendanceStudents = lowProfiles
+      .map((sp) => {
+        const s = perStudent.get(sp.id)!;
+        return {
+          studentProfileId: sp.id,
+          studentId: sp.studentId,
+          fullName: sp.user.fullName,
+          overallPercentage: Math.round((s.present / s.total) * 1000) / 10,
+        };
+      })
+      .sort((a, b) => a.overallPercentage - b.overallPercentage);
 
     const presentAtt = allRecords.filter((r) => r.status === 'PRESENT').length;
     const catMap: Record<string, number> = {};
@@ -179,7 +228,7 @@ router.get(
       recentAnnouncements: announcements,
       upcomingEvents,
       pendingOutpasses: pendingOutpasses.map((o) => ({ ...o, student: o.studentProfile })),
-      lowAttendanceStudents: [],
+      lowAttendanceStudents,
     });
   })
 );
@@ -254,7 +303,23 @@ router.get(
   '/departments',
   asyncHandler(async (_req, res) => {
     if (getDataMode() === 'demo-fallback') return sendSuccess(res, demoStore.departments);
-    return sendSuccess(res, await prisma.department.findMany({ orderBy: { name: 'asc' } }));
+    return sendSuccess(
+      res,
+      await prisma.department.findMany({
+        where: { isArchived: false },
+        include: {
+          _count: {
+            select: {
+              classes: { where: { isArchived: false } },
+              subjects: true,
+              students: true,
+              teachers: true,
+            },
+          },
+        },
+        orderBy: { name: 'asc' },
+      })
+    );
   })
 );
 
@@ -277,11 +342,14 @@ router.post(
 
 router.get(
   '/classes',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
+    const departmentId = String(req.query.departmentId || '').trim();
     if (getDataMode() === 'demo-fallback') {
+      let items = demoStore.classes;
+      if (departmentId) items = items.filter((c) => c.departmentId === departmentId);
       return sendSuccess(
         res,
-        demoStore.classes.map((c) => ({
+        items.map((c) => ({
           ...c,
           department: demoStore.departments.find((d) => d.id === c.departmentId),
           sections: demoStore.sections.filter((s) => s.classId === c.id),
@@ -291,7 +359,15 @@ router.get(
     return sendSuccess(
       res,
       await prisma.class.findMany({
-        include: { department: true, sections: true },
+        where: {
+          isArchived: false,
+          ...(departmentId ? { departmentId } : {}),
+        },
+        include: {
+          department: true,
+          sections: { where: { isArchived: false }, orderBy: { name: 'asc' } },
+          _count: { select: { enrollments: true, subjects: true } },
+        },
         orderBy: { name: 'asc' },
       })
     );
@@ -321,17 +397,53 @@ router.get(
   })
 );
 
-// Create/delete student
+// Create student with auto-generated unique email (if blank) and initial password:
+//   student_name.student@sequence_number  (e.g. rahul.kumar.student@1)
 router.post(
   '/students',
   validateBody(createStudentSchema),
   asyncHandler(async (req, res) => {
-    const { fullName, email, phone, studentId, departmentId, year, semester, sectionId, hostelBlock, hostelRoom } = req.body;
+    const {
+      fullName,
+      email,
+      phone,
+      studentId,
+      departmentId,
+      year,
+      semester,
+      sectionId,
+      hostelBlock,
+      hostelRoom,
+      guardianName,
+      guardianPhone,
+      bloodGroup,
+      address,
+    } = req.body;
+
     if (getDataMode() === 'demo-fallback') {
-      if (demoStore.studentProfiles.some((s) => s.studentId === studentId)) {
-        throw new ConflictError('Student ID already exists.');
+      if (demoStore.studentProfiles.some((s) => s.studentId.toLowerCase() === studentId.toLowerCase())) {
+        throw new ConflictError(`Student ID "${studentId}" already exists.`);
       }
-      const user = { id: demoStore.makeId('usr'), fullName, email, phone: phone || '', role: 'STUDENT' as const };
+      if (email && demoStore.users.some((u) => u.email.toLowerCase() === email)) {
+        throw new ConflictError(`Email "${email}" is already registered to another account.`);
+      }
+      const dept = demoStore.departments.find((d) => d.id === departmentId);
+      if (!dept) throw new NotFoundError('Selected department not found.');
+
+      const creds = await generateUniqueStudentCredentials(fullName, email || null);
+      const passwordHash = await hashPassword(creds.initialPassword);
+      const user = {
+        id: demoStore.makeId('usr'),
+        fullName,
+        email: creds.email,
+        phone: phone || '',
+        role: 'STUDENT' as const,
+        passwordHash,
+        isActive: true,
+        mustChangePassword: true,
+        passwordChangedAt: null,
+        createdAt: new Date().toISOString(),
+      };
       demoStore.users.push(user);
       const sp = {
         id: demoStore.makeId('stu'),
@@ -343,10 +455,10 @@ router.post(
         semester,
         hostelBlock: hostelBlock || 'Day Scholar',
         hostelRoom: hostelRoom || '—',
-        guardianName: '',
-        guardianPhone: '',
-        bloodGroup: '',
-        address: '',
+        guardianName: guardianName || '',
+        guardianPhone: guardianPhone || '',
+        bloodGroup: bloodGroup || '',
+        address: address || '',
       };
       demoStore.studentProfiles.push(sp);
       if (sectionId) {
@@ -361,28 +473,105 @@ router.post(
           });
         }
       }
-      return sendSuccess(res, demoStore.hydrateStudent(sp), { statusCode: 201, message: 'Student added.' });
+      return sendSuccess(
+        res,
+        {
+          ...demoStore.hydrateStudent(sp),
+          generatedCredentials: {
+            studentId,
+            fullName,
+            email: creds.email,
+            initialPassword: creds.initialPassword,
+            mustChangePassword: true,
+          },
+        },
+        { statusCode: 201, message: 'Student account created successfully with generated initial password.' }
+      );
     }
 
-    const created = await prisma.$transaction(async (tx) => {
+    // Run read validations & credential/hash generation OUTSIDE the DB transaction
+    // so remote PostgreSQL latency or bcrypt hashing never triggers P2028 timeouts.
+    const [dept, dupStudent, dupEmail, studentCount, academicYearSetting, sec] = await Promise.all([
+      prisma.department.findFirst({ where: { id: departmentId, isArchived: false } }),
+      prisma.studentProfile.findFirst({ where: { studentId: { equals: studentId, mode: 'insensitive' } }, select: { id: true } }),
+      email ? prisma.user.findUnique({ where: { email }, select: { id: true } }) : Promise.resolve(null),
+      prisma.studentProfile.count(),
+      prisma.platformSetting.findUnique({ where: { key: 'academic_year' }, select: { value: true } }),
+      sectionId ? prisma.section.findFirst({ where: { id: sectionId, isArchived: false } }) : Promise.resolve(null),
+    ]);
+
+    if (!dept) throw new NotFoundError('Selected department not found or archived.');
+    if (dupStudent) throw new ConflictError(`Student ID "${studentId}" already exists.`);
+    if (dupEmail) throw new ConflictError(`Email "${email}" is already registered to another user.`);
+
+    const academicYear = academicYearSetting?.value || '2026-27';
+    const creds = await generateUniqueStudentCredentials(fullName, email || null, studentCount);
+    const passwordHash = await hashPassword(creds.initialPassword);
+
+    const student = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
-        data: { fullName, email, phone, role: 'STUDENT' },
+        data: {
+          fullName,
+          email: creds.email,
+          phone: phone || null,
+          role: 'STUDENT',
+          passwordHash,
+          isActive: true,
+          mustChangePassword: true,
+        },
       });
       const sp = await tx.studentProfile.create({
-        data: { userId: user.id, studentId, rollNumber: studentId, departmentId, year, semester, hostelBlock, hostelRoom },
-        include: { user: true, department: true },
+        data: {
+          userId: user.id,
+          studentId,
+          rollNumber: studentId,
+          departmentId,
+          year,
+          semester,
+          hostelBlock: hostelBlock || 'Day Scholar',
+          hostelRoom: hostelRoom || '—',
+          guardianName: guardianName || null,
+          guardianPhone: guardianPhone || null,
+          bloodGroup: bloodGroup || null,
+          address: address || null,
+        },
+        include: {
+          user: { select: { id: true, fullName: true, email: true, phone: true, role: true, isActive: true, mustChangePassword: true } },
+          department: true,
+          enrollments: { include: { class: true, section: true } },
+        },
       });
-      if (sectionId) {
-        const sec = await tx.section.findUnique({ where: { id: sectionId } });
-        if (sec) {
-          await tx.studentEnrollment.create({
-            data: { studentProfileId: sp.id, classId: sec.classId, sectionId: sec.id, academicYear: '2026-27' },
-          });
-        }
+      if (sec) {
+        await tx.studentEnrollment.create({
+          data: { studentProfileId: sp.id, classId: sec.classId, sectionId: sec.id, academicYear },
+        });
       }
+      await tx.accountAuditLog.create({
+        data: {
+          actorUserId: req.user?.id || null,
+          targetUserId: user.id,
+          action: 'STUDENT_CREATED',
+          details: `Created student ${studentId} (${creds.email}) with auto-generated initial password (seq #${creds.sequenceNumber})`,
+        },
+      });
       return sp;
     });
-    return sendSuccess(res, created, { statusCode: 201, message: 'Student added.' });
+
+    // Initial password is returned ONCE on creation — never stored in plaintext or exposed in GET APIs.
+    return sendSuccess(
+      res,
+      {
+        ...student,
+        generatedCredentials: {
+          studentId: student.studentId,
+          fullName: student.user.fullName,
+          email: creds.email,
+          initialPassword: creds.initialPassword,
+          mustChangePassword: true,
+        },
+      },
+      { statusCode: 201, message: `Student ${student.studentId} created successfully.` }
+    );
   })
 );
 
@@ -404,17 +593,24 @@ router.delete(
   })
 );
 
-// Create/delete teacher
+// Create/delete teacher (with secure bcrypt password hash)
 router.post(
   '/teachers',
   validateBody(createTeacherSchema),
   asyncHandler(async (req, res) => {
-    const { fullName, email, phone, employeeId, departmentId, designation, officeRoom, specialization } = req.body;
+    const { fullName, email, phone, employeeId, departmentId, designation, officeRoom, specialization, initialPassword } = req.body;
+    const normalizedEmail = email.trim().toLowerCase();
+    const rawPassword = initialPassword || generateDefaultStaffPassword(fullName, 'TEACHER', employeeId.replace(/[^a-zA-Z0-9]/g, '').slice(-4) || Date.now().toString().slice(-4));
+    const passwordHash = await hashPassword(rawPassword);
+
     if (getDataMode() === 'demo-fallback') {
-      if (demoStore.teacherProfiles.some((t) => t.employeeId === employeeId)) {
+      if (demoStore.teacherProfiles.some((t) => t.employeeId.toLowerCase() === employeeId.toLowerCase())) {
         throw new ConflictError('Employee ID already exists.');
       }
-      const user = { id: demoStore.makeId('usr'), fullName, email, phone: phone || '', role: 'TEACHER' as const };
+      if (demoStore.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+        throw new ConflictError('Email is already registered.');
+      }
+      const user = { id: demoStore.makeId('usr'), fullName, email: normalizedEmail, phone: phone || '', role: 'TEACHER' as const, passwordHash, isActive: true, mustChangePassword: true };
       demoStore.users.push(user);
       const tp = {
         id: demoStore.makeId('tch'),
@@ -426,17 +622,46 @@ router.post(
         specialization: specialization || '',
       };
       demoStore.teacherProfiles.push(tp);
-      return sendSuccess(res, demoStore.hydrateTeacher(tp), { statusCode: 201, message: 'Teacher added.' });
+      return sendSuccess(
+        res,
+        {
+          ...demoStore.hydrateTeacher(tp),
+          generatedCredentials: { email: normalizedEmail, initialPassword: rawPassword, employeeId },
+        },
+        { statusCode: 201, message: 'Teacher account created.' }
+      );
     }
 
     const created = await prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({ data: { fullName, email, phone, role: 'TEACHER' } });
-      return tx.teacherProfile.create({
-        data: { userId: user.id, employeeId, departmentId, designation, officeRoom, specialization },
-        include: { user: true, department: true },
+      if (await tx.user.findUnique({ where: { email: normalizedEmail } })) {
+        throw new ConflictError('Email is already registered to another user.');
+      }
+      if (await tx.teacherProfile.findUnique({ where: { employeeId } })) {
+        throw new ConflictError(`Employee ID "${employeeId}" already exists.`);
+      }
+      const user = await tx.user.create({
+        data: { fullName, email: normalizedEmail, phone: phone || null, role: 'TEACHER', passwordHash, isActive: true, mustChangePassword: true },
       });
+      const tp = await tx.teacherProfile.create({
+        data: { userId: user.id, employeeId, departmentId, designation, officeRoom: officeRoom || null, specialization: specialization || null },
+        include: {
+          user: { select: { id: true, fullName: true, email: true, phone: true, role: true, isActive: true } },
+          department: true,
+        },
+      });
+      await tx.accountAuditLog.create({
+        data: { actorUserId: req.user?.id || null, targetUserId: user.id, action: 'TEACHER_CREATED', details: `Created teacher ${employeeId} (${normalizedEmail})` },
+      });
+      return tp;
     });
-    return sendSuccess(res, created, { statusCode: 201, message: 'Teacher added.' });
+    return sendSuccess(
+      res,
+      {
+        ...created,
+        generatedCredentials: { email: normalizedEmail, initialPassword: rawPassword, employeeId },
+      },
+      { statusCode: 201, message: 'Teacher account created.' }
+    );
   })
 );
 

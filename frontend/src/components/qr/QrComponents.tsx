@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Primitives';
 export function QrCountdownCard({
   qrDataUrl,
   expiresAt,
+  validitySeconds,
   title,
   subtitle,
   onRefresh,
@@ -17,12 +18,14 @@ export function QrCountdownCard({
 }: {
   qrDataUrl: string;
   expiresAt: string;
+  validitySeconds?: number;
   title: string;
   subtitle?: string;
   onRefresh?: () => void;
   refreshing?: boolean;
   meta?: React.ReactNode;
 }) {
+  const effectiveValidity = validitySeconds && validitySeconds > 0 ? validitySeconds : 60;
   const [secondsLeft, setSecondsLeft] = useState<number>(() =>
     Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000))
   );
@@ -38,7 +41,7 @@ export function QrCountdownCard({
   }, [expiresAt]);
 
   const expired = secondsLeft <= 0;
-  const pct = Math.min(100, (secondsLeft / 60) * 100);
+  const pct = Math.min(100, (secondsLeft / effectiveValidity) * 100);
 
   return (
     <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-card">
@@ -55,7 +58,7 @@ export function QrCountdownCard({
           <div className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-white/75 px-4">
             <ShieldAlert className="h-8 w-8 text-rose-600" />
             <p className="mt-1 text-sm font-bold text-rose-700">QR Code Expired</p>
-            <p className="text-xs text-slate-600">60-second validity window ended</p>
+            <p className="text-xs text-slate-600">{effectiveValidity}-second validity window ended</p>
           </div>
         )}
       </div>
@@ -63,16 +66,16 @@ export function QrCountdownCard({
       <div className="mt-4 w-full max-w-[260px]">
         <div className="mb-1.5 flex items-center justify-between text-xs font-semibold">
           <span className="inline-flex items-center gap-1 text-slate-600">
-            <Clock className="h-3.5 w-3.5" /> Server Validity
+            <Clock className="h-3.5 w-3.5" /> Server Validity ({effectiveValidity}s)
           </span>
-          <span className={expired ? 'text-rose-600' : secondsLeft <= 15 ? 'text-amber-600' : 'text-emerald-700'}>
+          <span className={expired ? 'text-rose-600' : secondsLeft <= Math.min(15, effectiveValidity * 0.25) ? 'text-amber-600' : 'text-emerald-700'}>
             {expired ? 'Expired' : `${secondsLeft}s remaining`}
           </span>
         </div>
         <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
           <div
             className={`h-full transition-all duration-300 ${
-              expired ? 'bg-rose-500' : secondsLeft <= 15 ? 'bg-amber-500' : 'bg-emerald-600'
+              expired ? 'bg-rose-500' : secondsLeft <= Math.min(15, effectiveValidity * 0.25) ? 'bg-amber-500' : 'bg-emerald-600'
             }`}
             style={{ width: `${pct}%` }}
           />
@@ -84,7 +87,7 @@ export function QrCountdownCard({
       {onRefresh && (
         <Button onClick={onRefresh} disabled={refreshing} className="mt-4 w-full max-w-[260px]">
           <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-          {expired ? 'Generate Fresh QR (60s)' : 'Regenerate QR Code'}
+          {expired ? `Generate Fresh QR (${effectiveValidity}s)` : 'Regenerate QR Code'}
         </Button>
       )}
     </div>

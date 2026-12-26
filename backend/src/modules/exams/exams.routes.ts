@@ -37,7 +37,8 @@ router.get(
   '/exam-schedules',
   asyncHandler(async (req, res) => {
     const departmentId = String(req.query.departmentId || '').trim();
-    const publishedOnly = req.query.published === 'true';
+    // Enforce server-side: non-admins can ONLY see published exam schedules
+    const publishedOnly = req.user?.role !== 'ADMIN' || req.query.published === 'true';
 
     if (getDataMode() === 'demo-fallback') {
       let items = demoStore.examSchedules.map((es) => ({
@@ -86,13 +87,18 @@ router.post(
       data: { ...req.body, examDate: new Date(req.body.examDate), isPublished: req.body.isPublished ?? true },
       include: { department: true, class: true, subject: true },
     });
-    await createNotificationsForRoles(['STUDENT', 'TEACHER'], {
-      title: `Exam Schedule Published: ${created.subject.code}`,
-      message: `${created.examName} at ${created.venue}.`,
-      category: 'EXAM',
-      module: 'exams',
+    if (created.isPublished) {
+      await createNotificationsForRoles(['STUDENT', 'TEACHER'], {
+        title: `Exam Schedule Published: ${created.subject.code}`,
+        message: `${created.examName} at ${created.venue}.`,
+        category: 'EXAM',
+        module: 'exams',
+      });
+    }
+    return sendSuccess(res, created, {
+      statusCode: 201,
+      message: created.isPublished ? 'Exam schedule published.' : 'Exam schedule saved as unpublished draft.',
     });
-    return sendSuccess(res, created, { statusCode: 201, message: 'Exam schedule published.' });
   })
 );
 

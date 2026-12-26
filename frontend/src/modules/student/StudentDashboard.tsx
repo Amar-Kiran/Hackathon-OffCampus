@@ -63,7 +63,7 @@ export function StudentDashboard() {
           <div className="flex-1">
             <p className="font-semibold">Attendance Shortage Notice</p>
             <p className="text-xs text-amber-800">
-              One or more subjects are below the 75% threshold. Check your subject-wise breakdown in Attendance.
+              One or more subjects (or your overall attendance) are below the {attendance.thresholdPct || 75}% threshold. Check your subject-wise breakdown in Attendance.
             </p>
           </div>
           <Link to="/student/attendance" className="text-xs font-bold text-amber-900 underline">

@@ -7,6 +7,10 @@ let activeDataMode: DataMode = isDatabaseConfigured ? 'postgresql' : 'demo-fallb
 
 export const prisma = new PrismaClient({
   log: env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
+  transactionOptions: {
+    maxWait: 15_000,
+    timeout: 25_000,
+  },
 });
 
 export function getDataMode(): DataMode {
@@ -34,14 +38,23 @@ export async function initializeDatabase(): Promise<DataMode> {
     return activeDataMode;
   }
 
-  try {
-    await prisma.$connect();
-    await prisma.$queryRaw`SELECT 1`;
-    activeDataMode = 'postgresql';
-    console.log('[Campus360] Connected to PostgreSQL database via Prisma ORM.');
-    return activeDataMode;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await prisma.$connect();
+      await prisma.$queryRaw`SELECT 1`;
+      activeDataMode = 'postgresql';
+      console.log(`[Campus360] Connected to PostgreSQL database via Prisma ORM (attempt ${attempt}).`);
+      return activeDataMode;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[Campus360] PostgreSQL connection attempt ${attempt}/3 failed — retrying...`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+
+  {
+    const message = lastErr instanceof Error ? lastErr.message : String(lastErr);
     if (!env.ENABLE_DEMO_FALLBACK) {
       console.error(`[Campus360] FATAL: Could not connect to PostgreSQL: ${message}`);
       process.exit(1);

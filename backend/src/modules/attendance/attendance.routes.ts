@@ -18,6 +18,113 @@ import { createNotificationsForUsers } from '../notifications/notifications.serv
 
 const router = Router();
 
+/**
+ * Reads live attendance settings from PlatformSetting so Admin updates apply immediately
+ * without requiring a server restart or waiting for stale caches.
+ */
+async function getLiveAttendanceSettings(): Promise<{ qrValiditySeconds: number; thresholdPct: number }> {
+  if (getDataMode() === 'demo-fallback') {
+    const qrRaw = demoStore.platformSettings.find((s) => s.key === 'qr_validity_seconds')?.value;
+    const thRaw = demoStore.platformSettings.find((s) => s.key === 'attendance_threshold_pct')?.value;
+    const qrParsed = qrRaw ? Number(qrRaw) : QR_VALIDITY_SECONDS;
+    const thParsed = thRaw ? Number(thRaw) : 75;
+    return {
+      qrValiditySeconds: Number.isFinite(qrParsed) ? Math.min(3600, Math.max(10, Math.round(qrParsed))) : QR_VALIDITY_SECONDS,
+      thresholdPct: Number.isFinite(thParsed) ? Math.min(100, Math.max(1, thParsed)) : 75,
+    };
+  }
+  const rows = await prisma.platformSetting.findMany({
+    where: { key: { in: ['qr_validity_seconds', 'attendance_threshold_pct'] } },
+    select: { key: true, value: true },
+  });
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  const qrParsed = Number(map.get('qr_validity_seconds') ?? QR_VALIDITY_SECONDS);
+  const thParsed = Number(map.get('attendance_threshold_pct') ?? 75);
+  return {
+    qrValiditySeconds: Number.isFinite(qrParsed) && qrParsed >= 10 ? Math.min(3600, Math.round(qrParsed)) : QR_VALIDITY_SECONDS,
+    thresholdPct: Number.isFinite(thParsed) && thParsed >= 1 ? Math.min(100, thParsed) : 75,
+  };
+}
+
+/**
+ * Checks overall and subject-wise attendance for one student (or all students) against
+ * the configured `attendance_threshold_pct` and emits deduped DB-backed notifications.
+ */
+export async function checkAndNotifyLowAttendance(studentProfileId?: string): Promise<{ notified: number; thresholdPct: number }> {
+  const { thresholdPct } = await getLiveAttendanceSettings();
+  if (getDataMode() === 'demo-fallback') return { notified: 0, thresholdPct };
+
+  const students = await prisma.studentProfile.findMany({
+    where: studentProfileId ? { id: studentProfileId } : {},
+    include: {
+      user: { select: { id: true, fullName: true } },
+      enrollments: { select: { sectionId: true } },
+      attendanceRecords: { include: { session: { include: { subject: true } } } },
+    },
+  });
+
+  let notified = 0;
+  for (const sp of students) {
+    const sectionIds = sp.enrollments.map((e) => e.sectionId);
+    const sessions = sectionIds.length
+      ? await prisma.attendanceSession.findMany({
+          where: { sectionId: { in: sectionIds } },
+          include: { subject: true },
+        })
+      : [];
+    const recMap = new Map(sp.attendanceRecords.map((r) => [r.sessionId, r]));
+
+    const perSubject = new Map<string, { code: string; name: string; total: number; present: number }>();
+    for (const ses of sessions) {
+      const rec = recMap.get(ses.id);
+      if (!rec && ses.status === 'ACTIVE') continue;
+      const cur = perSubject.get(ses.subjectId) || { code: ses.subject.code, name: ses.subject.name, total: 0, present: 0 };
+      cur.total += 1;
+      if (rec?.status === 'PRESENT') cur.present += 1;
+      perSubject.set(ses.subjectId, cur);
+    }
+
+    const totalSessions = [...perSubject.values()].reduce((a, b) => a + b.total, 0);
+    const totalPresent = [...perSubject.values()].reduce((a, b) => a + b.present, 0);
+    if (totalSessions === 0) continue;
+
+    const overallPct = Math.round((totalPresent / totalSessions) * 1000) / 10;
+    const todayKey = new Date().toISOString().slice(0, 10);
+
+    if (overallPct < thresholdPct) {
+      const bucket = Math.floor(overallPct / 5) * 5;
+      const dedupeKey = `lowatt:${sp.id}:OVERALL:${bucket}:${todayKey}`;
+      await createNotificationsForUsers([sp.userId], {
+        title: `Low Overall Attendance Warning (${overallPct}%)`,
+        message: `Your overall attendance is ${overallPct}% (${totalPresent}/${totalSessions} classes), below the required ${thresholdPct}%. Please attend upcoming lectures regularly to improve your standing.`,
+        category: 'ATTENDANCE',
+        linkPath: '/student/attendance',
+        dedupeKey,
+      });
+      notified += 1;
+    }
+
+    for (const sub of perSubject.values()) {
+      if (sub.total === 0) continue;
+      const subPct = Math.round((sub.present / sub.total) * 1000) / 10;
+      if (subPct < thresholdPct) {
+        const bucket = Math.floor(subPct / 5) * 5;
+        const dedupeKey = `lowatt:${sp.id}:${sub.code}:${bucket}:${todayKey}`;
+        await createNotificationsForUsers([sp.userId], {
+          title: `Low Attendance in ${sub.code} (${subPct}%)`,
+          message: `Your attendance in ${sub.name} (${sub.code}) is ${subPct}% (${sub.present}/${sub.total} lectures), below the ${thresholdPct}% requirement. Please attend upcoming ${sub.code} classes to meet eligibility.`,
+          category: 'ATTENDANCE',
+          linkPath: '/student/attendance',
+          dedupeKey,
+        });
+        notified += 1;
+      }
+    }
+  }
+
+  return { notified, thresholdPct };
+}
+
 const createSessionSchema = z.object({
   teacherProfileId: z.string().min(1),
   subjectId: z.string().min(1),
@@ -117,10 +224,10 @@ router.get(
   })
 );
 
-// Start a new attendance session
+// Start a new attendance session (Teacher-only operational action)
 router.post(
   '/sessions',
-  requireRoles('TEACHER', 'ADMIN'),
+  requireRoles('TEACHER'),
   validateBody(createSessionSchema),
   asyncHandler(async (req, res) => {
     const { teacherProfileId, subjectId, sectionId, lectureTopic } = req.body;
@@ -292,10 +399,10 @@ router.get(
   })
 );
 
-// Close session
+// Close session (Teacher-only operational action) — invalidates all unused active QR tokens
 router.post(
   '/sessions/:id/close',
-  requireRoles('TEACHER', 'ADMIN'),
+  requireRoles('TEACHER'),
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const now = new Date();
@@ -304,26 +411,53 @@ router.post(
       if (!ses) throw new NotFoundError('Attendance session not found.');
       ses.status = 'CLOSED';
       ses.closedAt = now.toISOString();
-      return sendSuccess(res, ses, { message: 'Attendance session closed.' });
+      demoStore.attendanceTokens
+        .filter((t) => t.sessionId === id && !t.isUsed)
+        .forEach((t) => {
+          t.isUsed = true;
+          t.usedAt = now;
+        });
+      return sendSuccess(res, ses, { message: 'Attendance session closed and active QR codes invalidated.' });
     }
-    const updated = await prisma.attendanceSession.update({
-      where: { id },
-      data: { status: 'CLOSED', closedAt: now },
+    const updated = await prisma.$transaction(async (tx) => {
+      const ses = await tx.attendanceSession.update({
+        where: { id },
+        data: { status: 'CLOSED', closedAt: now },
+      });
+      await tx.attendanceQRToken.updateMany({
+        where: { sessionId: id, isUsed: false },
+        data: { isUsed: true, usedAt: now },
+      });
+      return ses;
     });
-    return sendSuccess(res, updated, { message: 'Attendance session closed.' });
+    void (async () => {
+      try {
+        const enrolled = await prisma.studentEnrollment.findMany({
+          where: { sectionId: updated.sectionId },
+          select: { studentProfileId: true },
+        });
+        for (const en of enrolled) {
+          await checkAndNotifyLowAttendance(en.studentProfileId);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return sendSuccess(res, updated, { message: 'Attendance session closed and active QR codes invalidated.' });
   })
 );
 
-// Generate 60-second classroom QR token
+// Generate configurable classroom QR token (reads live `qr_validity_seconds` from PlatformSetting)
 router.post(
   '/qr/generate',
-  requireRoles('TEACHER', 'ADMIN'),
+  requireRoles('TEACHER'),
   validateBody(generateQrSchema),
   asyncHandler(async (req, res) => {
     const { sessionId, teacherProfileId } = req.body;
+    const { qrValiditySeconds } = await getLiveAttendanceSettings();
     const rawToken = generateRawToken('cls');
     const tokenHash = hashToken(rawToken);
-    const expiresAt = getExpiryDate(QR_VALIDITY_SECONDS);
+    const expiresAt = getExpiryDate(qrValiditySeconds);
     const qrPayload = JSON.stringify({
       v: 1,
       kind: 'CLASSROOM',
@@ -359,7 +493,7 @@ router.post(
         sessionCode: ses.sessionCode,
         expiresAt: expiresAt.toISOString(),
         serverTime: new Date().toISOString(),
-        validitySeconds: QR_VALIDITY_SECONDS,
+        validitySeconds: qrValiditySeconds,
       });
     }
 
@@ -367,15 +501,21 @@ router.post(
     if (!ses) throw new NotFoundError('Attendance session not found.');
     if (ses.status !== 'ACTIVE') throw new AppError('Cannot generate QR for a closed session.', 400);
 
-    await prisma.attendanceQRToken.create({
-      data: {
-        tokenHash,
-        type: 'CLASSROOM',
-        sessionId,
-        issuedById: teacherProfileId || ses.teacherProfileId,
-        expiresAt,
-      },
-    });
+    await prisma.$transaction([
+      prisma.attendanceSession.update({
+        where: { id: sessionId },
+        data: { qrValiditySeconds },
+      }),
+      prisma.attendanceQRToken.create({
+        data: {
+          tokenHash,
+          type: 'CLASSROOM',
+          sessionId,
+          issuedById: teacherProfileId || ses.teacherProfileId,
+          expiresAt,
+        },
+      }),
+    ]);
 
     return sendSuccess(res, {
       token: rawToken,
@@ -386,7 +526,7 @@ router.post(
       sessionCode: ses.sessionCode,
       expiresAt: expiresAt.toISOString(),
       serverTime: new Date().toISOString(),
-      validitySeconds: QR_VALIDITY_SECONDS,
+      validitySeconds: qrValiditySeconds,
     });
   })
 );
@@ -398,7 +538,8 @@ router.post(
   validateBody(verifyQrSchema),
   asyncHandler(async (req, res) => {
     let rawToken = String(req.body.token).trim();
-    const { studentProfileId } = req.body;
+    const studentProfileId = req.user?.studentProfileId || req.body.studentProfileId;
+    if (!studentProfileId) throw new ForbiddenError('Student profile not linked to your account.');
 
     // Support both raw token string and JSON QR payload
     if (rawToken.startsWith('{')) {
@@ -420,7 +561,7 @@ router.post(
         throw new AppError('This is an individual student QR code. Use individual verification.', 400);
       }
       if (now.getTime() > new Date(tokenRow.expiresAt).getTime()) {
-        throw new AppError('This QR code has expired (60-second window elapsed). Ask faculty to refresh.', 400);
+        throw new AppError('This QR code has expired. Ask faculty to generate a fresh QR code.', 400);
       }
       const ses = demoStore.attendanceSessions.find((s) => s.id === tokenRow.sessionId);
       if (!ses || ses.status !== 'ACTIVE') {
@@ -471,7 +612,7 @@ router.post(
         throw new AppError('This is an individual student QR code. Use individual verification.', 400);
       }
       if (now.getTime() > tokenRow.expiresAt.getTime()) {
-        throw new AppError('This QR code has expired (60-second window elapsed). Ask faculty to refresh.', 400);
+        throw new AppError('This QR code has expired. Ask faculty to generate a fresh QR code.', 400);
       }
       if (tokenRow.session.status !== 'ACTIVE') {
         throw new AppError('Attendance session is no longer active.', 400);
@@ -506,16 +647,17 @@ router.post(
   })
 );
 
-// Generate faculty-assisted individual QR (student-bound, single-use, 60 seconds)
+// Generate faculty-assisted individual QR (reads live `qr_validity_seconds` from PlatformSetting)
 router.post(
   '/individual-qr/generate',
-  requireRoles('TEACHER', 'ADMIN'),
+  requireRoles('TEACHER'),
   validateBody(generateIndividualQrSchema),
   asyncHandler(async (req, res) => {
     const { sessionId, studentProfileId, teacherProfileId } = req.body;
+    const { qrValiditySeconds } = await getLiveAttendanceSettings();
     const rawToken = generateRawToken('ind');
     const tokenHash = hashToken(rawToken);
-    const expiresAt = getExpiryDate(QR_VALIDITY_SECONDS);
+    const expiresAt = getExpiryDate(qrValiditySeconds);
     const qrPayload = JSON.stringify({
       v: 1,
       kind: 'INDIVIDUAL',
@@ -574,7 +716,7 @@ router.post(
         },
         expiresAt: expiresAt.toISOString(),
         serverTime: new Date().toISOString(),
-        validitySeconds: QR_VALIDITY_SECONDS,
+        validitySeconds: qrValiditySeconds,
       });
     }
 
@@ -621,7 +763,7 @@ router.post(
       },
       expiresAt: expiresAt.toISOString(),
       serverTime: new Date().toISOString(),
-      validitySeconds: QR_VALIDITY_SECONDS,
+      validitySeconds: qrValiditySeconds,
     });
   })
 );
@@ -633,7 +775,8 @@ router.post(
   validateBody(verifyQrSchema),
   asyncHandler(async (req, res) => {
     let rawToken = String(req.body.token).trim();
-    const { studentProfileId } = req.body;
+    const studentProfileId = req.user?.studentProfileId || req.body.studentProfileId;
+    if (!studentProfileId) throw new ForbiddenError('Student profile not linked to your account.');
 
     if (rawToken.startsWith('{')) {
       try {
@@ -657,7 +800,7 @@ router.post(
         throw new AppError('This single-use individual QR code has already been redeemed.', 409);
       }
       if (now.getTime() > new Date(tokenRow.expiresAt).getTime()) {
-        throw new AppError('This individual QR code has expired (60-second limit).', 400);
+        throw new AppError('This individual QR code has expired. Ask faculty to regenerate.', 400);
       }
       if (tokenRow.targetStudentId !== studentProfileId) {
         throw new ForbiddenError('This individual QR code is bound to a different student and cannot be used by you.');
@@ -707,7 +850,7 @@ router.post(
         throw new ConflictError('This single-use individual QR code has already been redeemed.');
       }
       if (now.getTime() > tokenRow.expiresAt.getTime()) {
-        throw new AppError('This individual QR code has expired (60-second limit).', 400);
+        throw new AppError('This individual QR code has expired. Ask faculty to regenerate.', 400);
       }
       if (tokenRow.targetStudentId !== studentProfileId) {
         throw new ForbiddenError('This individual QR code is bound to a different student and cannot be used by you.');
@@ -849,6 +992,7 @@ router.post(
         linkPath: '/student/attendance',
       });
     }
+    void checkAndNotifyLowAttendance(studentProfileId);
 
     return sendSuccess(res, { record: result.record, audit: result.audit }, { message: 'Attendance corrected and audit trail recorded.' });
   })
@@ -924,9 +1068,10 @@ router.get(
       });
     }
 
+    const { thresholdPct } = await getLiveAttendanceSettings();
     const subjects = Array.from(subjectStats.values()).map((st) => {
       const percentage = st.total > 0 ? Math.round((st.present / st.total) * 1000) / 10 : 0;
-      return { ...st, percentage, shortage: percentage < 75 };
+      return { ...st, percentage, shortage: percentage < thresholdPct };
     });
     const totalSessions = subjects.reduce((a, b) => a + b.total, 0);
     const totalPresent = subjects.reduce((a, b) => a + b.present, 0);
@@ -934,14 +1079,26 @@ router.get(
 
     return sendSuccess(res, {
       student,
+      thresholdPct,
       overallPercentage,
       totalSessions,
       totalPresent,
       totalAbsent: totalSessions - totalPresent,
-      hasShortage: overallPercentage < 75 || subjects.some((s) => s.shortage),
+      hasShortage: overallPercentage < thresholdPct || subjects.some((s) => s.shortage),
       subjects,
       history,
     });
+  })
+);
+
+// Manual / admin trigger to scan & emit low-attendance notifications
+router.post(
+  '/check-low-attendance',
+  requireRoles('ADMIN', 'TEACHER'),
+  asyncHandler(async (req, res) => {
+    const studentProfileId = req.body?.studentProfileId ? String(req.body.studentProfileId) : undefined;
+    const result = await checkAndNotifyLowAttendance(studentProfileId);
+    return sendSuccess(res, result, { message: `Low-attendance check completed (${result.notified} alert(s) checked at ${result.thresholdPct}% threshold).` });
   })
 );
 

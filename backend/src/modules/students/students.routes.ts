@@ -71,6 +71,9 @@ router.get(
     if (getDataMode() === 'demo-fallback') {
       const sp = demoStore.studentProfiles.find((s) => s.id === id || s.studentId === id);
       if (!sp) throw new NotFoundError('Student not found');
+      if (req.user?.role === 'STUDENT' && sp.userId !== req.user.id) {
+        throw new ForbiddenError('You can only view your own student profile.');
+      }
       return sendSuccess(res, demoStore.hydrateStudent(sp));
     }
     const student = await prisma.studentProfile.findFirst({
@@ -82,6 +85,9 @@ router.get(
       },
     });
     if (!student) throw new NotFoundError('Student not found');
+    if (req.user?.role === 'STUDENT' && student.userId !== req.user.id) {
+      throw new ForbiddenError('You can only view your own student profile.');
+    }
     return sendSuccess(res, student);
   })
 );
@@ -208,9 +214,13 @@ router.get(
       else entry.absent += 1;
       subjectStats.set(s.subjectId, entry);
     }
+    const thresholdRow = await prisma.platformSetting.findUnique({ where: { key: 'attendance_threshold_pct' } });
+    const parsedTh = thresholdRow ? Number(thresholdRow.value) : 75;
+    const thresholdPct = Number.isFinite(parsedTh) && parsedTh >= 1 ? Math.min(100, parsedTh) : 75;
+
     const subjects = Array.from(subjectStats.values()).map((st) => {
       const percentage = st.total > 0 ? Math.round((st.present / st.total) * 1000) / 10 : 0;
-      return { ...st, percentage, shortage: percentage < 75 };
+      return { ...st, percentage, shortage: percentage < thresholdPct };
     });
     const totalSessions = subjects.reduce((acc, s) => acc + s.total, 0);
     const totalPresent = subjects.reduce((acc, s) => acc + s.present, 0);
@@ -221,11 +231,12 @@ router.get(
       dashboardContent,
       banners,
       attendance: {
+        thresholdPct,
         overallPercentage,
         totalSessions,
         totalPresent,
         totalAbsent: totalSessions - totalPresent,
-        hasShortage: overallPercentage < 75 || subjects.some((s) => s.shortage),
+        hasShortage: overallPercentage < thresholdPct || subjects.some((s) => s.shortage),
         subjects,
       },
       outpassSummary: {

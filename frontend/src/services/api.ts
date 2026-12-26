@@ -5,7 +5,7 @@ const API_BASE_URL =
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: 45000, // Accommodate multi-query transactions over remote PostgreSQL
   withCredentials: true, // Send HTTP-only session cookie automatically
   headers: {
     'Content-Type': 'application/json',
