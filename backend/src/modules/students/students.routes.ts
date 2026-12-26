@@ -160,7 +160,7 @@ router.get(
     if (!student) throw new NotFoundError('Student not found');
 
     const sectionId = student.enrollments[0]?.sectionId;
-    const [sessions, records, outpasses, complaints, events, announcements, examSchedules, dashboardContent, banners] =
+    const [sessions, records, outpasses, complaints, events, announcements, examSchedules, dashboardContent, banners, thresholdRow] =
       await Promise.all([
         prisma.attendanceSession.findMany({
           where: { ...(sectionId ? { sectionId } : {}), status: 'CLOSED' },
@@ -170,13 +170,18 @@ router.get(
           where: { studentProfileId: id },
           include: { session: { include: { subject: true } } },
         }),
-        prisma.outpassRequest.findMany({ where: { studentProfileId: id }, orderBy: { createdAt: 'desc' } }),
+        prisma.outpassRequest.findMany({ where: { studentProfileId: id, deletedAt: null }, orderBy: { createdAt: 'desc' } }),
         prisma.complaint.findMany({ where: { studentProfileId: id }, orderBy: { submittedAt: 'desc' } }),
         prisma.event.findMany({
           where: { status: 'PUBLISHED' },
           orderBy: { eventDate: 'asc' },
           take: 4,
-          include: { registrations: { where: { status: 'REGISTERED' } } },
+          include: {
+            registrations: {
+              where: { status: 'REGISTERED' },
+              select: { userId: true },
+            },
+          },
         }),
         prisma.announcement.findMany({
           where: { OR: [{ targetRoles: { isEmpty: true } }, { targetRoles: { has: 'STUDENT' } }] },
@@ -194,6 +199,7 @@ router.get(
           where: { isActive: true, OR: [{ targetRole: null }, { targetRole: 'STUDENT' }] },
           orderBy: { sortOrder: 'asc' },
         }),
+        prisma.platformSetting.findUnique({ where: { key: 'attendance_threshold_pct' } }),
       ]);
 
     const recMap = new Map(records.map((r) => [r.sessionId, r]));
@@ -214,7 +220,6 @@ router.get(
       else entry.absent += 1;
       subjectStats.set(s.subjectId, entry);
     }
-    const thresholdRow = await prisma.platformSetting.findUnique({ where: { key: 'attendance_threshold_pct' } });
     const parsedTh = thresholdRow ? Number(thresholdRow.value) : 75;
     const thresholdPct = Number.isFinite(parsedTh) && parsedTh >= 1 ? Math.min(100, parsedTh) : 75;
 
@@ -251,10 +256,10 @@ router.get(
         total: complaints.length,
         latest: complaints.slice(0, 3),
       },
-      upcomingEvents: events.map((e) => ({
+      upcomingEvents: events.map(({ registrations, ...e }) => ({
         ...e,
-        registrationCount: e.registrations.length,
-        isRegistered: e.registrations.some((r) => r.userId === student.userId),
+        registrationCount: registrations.length,
+        isRegistered: registrations.some((r) => r.userId === student.userId),
       })),
       announcements,
       upcomingExams: examSchedules,

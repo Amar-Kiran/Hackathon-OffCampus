@@ -28,7 +28,11 @@ export class ErrorBoundary extends React.Component<
       return this.props.children;
     }
 
-    const message = this.state.error?.message || 'An unexpected rendering error occurred.';
+    const rawMessage = this.state.error?.message;
+    const message =
+      typeof rawMessage === 'string' && rawMessage.trim()
+        ? rawMessage
+        : 'An unexpected rendering error occurred.';
     return (
       <div className="flex min-h-[360px] items-center justify-center p-6">
         <div className="w-full max-w-lg rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-elevated">

@@ -1,5 +1,5 @@
 import { Request, Response, Router } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { getDataMode, prisma } from '../../config/prisma';
@@ -138,8 +138,20 @@ router.post(
         email: true,
         fullName: true,
         role: true,
+        phone: true,
+        avatarUrl: true,
         passwordHash: true,
         isActive: true,
+        mustChangePassword: true,
+        studentProfile: {
+          select: { id: true, studentId: true, year: true, department: { select: { code: true } } },
+        },
+        teacherProfile: {
+          select: { id: true, designation: true, department: { select: { code: true } } },
+        },
+        securityGuardProfile: {
+          select: { id: true, guardId: true, gateLocation: true },
+        },
       },
     });
     if (!user || !user.passwordHash) {
@@ -153,9 +165,34 @@ router.post(
       throw new AppError('Invalid email address or password.', 401);
     }
 
-    await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    await recordAccountAudit('LOGIN_SUCCESS', `Logged in as ${user.role}`, user.id, user.id);
-    const safeUser = await loadSafeUser(user.id);
+    // Run login timestamp update & audit write in parallel; no redundant reload query
+    await Promise.all([
+      prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } }),
+      recordAccountAudit('LOGIN_SUCCESS', `Logged in as ${user.role}`, user.id, user.id),
+    ]);
+
+    const safeUser = {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      role: user.role,
+      phone: user.phone,
+      avatarUrl: user.avatarUrl,
+      isActive: user.isActive,
+      mustChangePassword: user.mustChangePassword,
+      studentProfileId: user.studentProfile?.id || null,
+      teacherProfileId: user.teacherProfile?.id || null,
+      securityGuardProfileId: user.securityGuardProfile?.id || null,
+      profileLabel: user.studentProfile
+        ? `${user.studentProfile.studentId} · ${user.studentProfile.department.code} Year ${user.studentProfile.year}`
+        : user.teacherProfile
+        ? `${user.teacherProfile.designation} · ${user.teacherProfile.department.code}`
+        : user.securityGuardProfile
+        ? `${user.securityGuardProfile.gateLocation} · ${user.securityGuardProfile.guardId}`
+        : user.role === 'ADMIN'
+        ? 'Campus Administrator'
+        : 'Chief Hostel Warden',
+    };
     const token = signSessionToken({ sub: user.id, role: user.role, email: user.email });
     setSessionCookie(res, token);
 

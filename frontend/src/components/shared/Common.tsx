@@ -60,7 +60,8 @@ export function StatCard({
 }
 
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
-  const key = status?.toUpperCase() || '';
+  const safeStatus = typeof status === 'string' ? status : status == null ? '' : String(status);
+  const key = safeStatus.toUpperCase();
   let style = 'bg-slate-100 text-slate-700 border-slate-200';
   if (['APPROVED', 'PRESENT', 'RESOLVED', 'PUBLISHED', 'REGISTERED', 'REGULAR_QR', 'COMPLETED', 'RETURNED', 'NORMAL', 'FOUND', 'RETURN'].includes(key)) {
     style = 'bg-emerald-50 text-emerald-700 border-emerald-200';
@@ -80,7 +81,7 @@ export function StatusBadge({ status, className }: { status: string; className?:
         className
       )}
     >
-      {humanizeEnum(status)}
+      {humanizeEnum(safeStatus)}
     </span>
   );
 }
@@ -94,12 +95,20 @@ export function LoadingState({ message = 'Loading campus data...' }: { message?:
   );
 }
 
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorState({ message, onRetry }: { message: unknown; onRetry?: () => void }) {
+  const safeMessage =
+    typeof message === 'string'
+      ? message
+      : message && typeof message === 'object' && 'message' in message && typeof (message as { message: unknown }).message === 'string'
+      ? (message as { message: string }).message
+      : message
+      ? String(message)
+      : 'An unexpected error occurred while loading data.';
   return (
     <div className="flex flex-col items-center justify-center rounded-xl border border-rose-200 bg-rose-50/60 px-6 py-10 text-center">
       <AlertTriangle className="h-7 w-7 text-rose-600" />
       <p className="mt-2 text-sm font-semibold text-rose-900">Unable to load data</p>
-      <p className="mt-1 max-w-md text-xs text-rose-700">{message}</p>
+      <p className="mt-1 max-w-md text-xs text-rose-700">{safeMessage}</p>
       {onRetry && (
         <button
           onClick={onRetry}

@@ -225,7 +225,15 @@ router.post(
           ],
         },
       },
-      include: { updates: true, attachments: true, studentProfile: { include: { user: true } } },
+      include: {
+        updates: true,
+        attachments: true,
+        studentProfile: {
+          include: {
+            user: { select: { id: true, fullName: true, email: true, phone: true, role: true, avatarUrl: true } },
+          },
+        },
+      },
     });
 
     await createNotificationsForRoles(

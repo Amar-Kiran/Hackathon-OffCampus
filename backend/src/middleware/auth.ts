@@ -39,7 +39,9 @@ function extractToken(req: Request): string | null {
   return null;
 }
 
-export async function loadSafeUser(userId: string): Promise<AuthenticatedUser | null> {
+async function loadSafeUserInternal(
+  userId: string
+): Promise<{ user: AuthenticatedUser; passwordChangedAt: Date | null } | null> {
   if (getDataMode() === 'demo-fallback') {
     const u = demoStore.users.find((x) => x.id === userId);
     if (!u || u.isActive === false) return null;
@@ -52,26 +54,29 @@ export async function loadSafeUser(userId: string): Promise<AuthenticatedUser | 
       ? demoStore.departments.find((d) => d.id === tp.departmentId)
       : null;
     return {
-      id: u.id,
-      email: u.email,
-      fullName: u.fullName,
-      role: u.role as AppRole,
-      phone: u.phone || null,
-      avatarUrl: u.avatarUrl || null,
-      isActive: u.isActive !== false,
-      mustChangePassword: Boolean(u.mustChangePassword),
-      studentProfileId: sp?.id || null,
-      teacherProfileId: tp?.id || null,
-      securityGuardProfileId: gp?.id || null,
-      profileLabel: sp
-        ? `${sp.studentId} · ${dept?.code || ''} Year ${sp.year}`
-        : tp
-        ? `${tp.designation} · ${dept?.code || ''}`
-        : gp
-        ? `${gp.gateLocation} · ${gp.guardId}`
-        : u.role === 'ADMIN'
-        ? 'Campus Administrator'
-        : 'Chief Hostel Warden',
+      user: {
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        role: u.role as AppRole,
+        phone: u.phone || null,
+        avatarUrl: u.avatarUrl || null,
+        isActive: u.isActive !== false,
+        mustChangePassword: Boolean(u.mustChangePassword),
+        studentProfileId: sp?.id || null,
+        teacherProfileId: tp?.id || null,
+        securityGuardProfileId: gp?.id || null,
+        profileLabel: sp
+          ? `${sp.studentId} · ${dept?.code || ''} Year ${sp.year}`
+          : tp
+          ? `${tp.designation} · ${dept?.code || ''}`
+          : gp
+          ? `${gp.gateLocation} · ${gp.guardId}`
+          : u.role === 'ADMIN'
+          ? 'Campus Administrator'
+          : 'Chief Hostel Warden',
+      },
+      passwordChangedAt: u.passwordChangedAt ? new Date(u.passwordChangedAt) : null,
     };
   }
 
@@ -101,27 +106,35 @@ export async function loadSafeUser(userId: string): Promise<AuthenticatedUser | 
   if (!u || !u.isActive) return null;
 
   return {
-    id: u.id,
-    email: u.email,
-    fullName: u.fullName,
-    role: u.role as AppRole,
-    phone: u.phone,
-    avatarUrl: u.avatarUrl,
-    isActive: u.isActive,
-    mustChangePassword: u.mustChangePassword,
-    studentProfileId: u.studentProfile?.id || null,
-    teacherProfileId: u.teacherProfile?.id || null,
-    securityGuardProfileId: u.securityGuardProfile?.id || null,
-    profileLabel: u.studentProfile
-      ? `${u.studentProfile.studentId} · ${u.studentProfile.department.code} Year ${u.studentProfile.year}`
-      : u.teacherProfile
-      ? `${u.teacherProfile.designation} · ${u.teacherProfile.department.code}`
-      : u.securityGuardProfile
-      ? `${u.securityGuardProfile.gateLocation} · ${u.securityGuardProfile.guardId}`
-      : u.role === 'ADMIN'
-      ? 'Campus Administrator'
-      : 'Chief Hostel Warden',
+    user: {
+      id: u.id,
+      email: u.email,
+      fullName: u.fullName,
+      role: u.role as AppRole,
+      phone: u.phone,
+      avatarUrl: u.avatarUrl,
+      isActive: u.isActive,
+      mustChangePassword: u.mustChangePassword,
+      studentProfileId: u.studentProfile?.id || null,
+      teacherProfileId: u.teacherProfile?.id || null,
+      securityGuardProfileId: u.securityGuardProfile?.id || null,
+      profileLabel: u.studentProfile
+        ? `${u.studentProfile.studentId} · ${u.studentProfile.department.code} Year ${u.studentProfile.year}`
+        : u.teacherProfile
+        ? `${u.teacherProfile.designation} · ${u.teacherProfile.department.code}`
+        : u.securityGuardProfile
+        ? `${u.securityGuardProfile.gateLocation} · ${u.securityGuardProfile.guardId}`
+        : u.role === 'ADMIN'
+        ? 'Campus Administrator'
+        : 'Chief Hostel Warden',
+    },
+    passwordChangedAt: u.passwordChangedAt,
   };
+}
+
+export async function loadSafeUser(userId: string): Promise<AuthenticatedUser | null> {
+  const result = await loadSafeUserInternal(userId);
+  return result ? result.user : null;
 }
 
 export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
@@ -138,30 +151,25 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       return next(new AppError('Your session has expired or is invalid. Please log in again.', 401));
     }
 
-    const user = await loadSafeUser(payload.sub);
-    if (!user) {
+    // Single DB query loads safe user profile + passwordChangedAt for session invalidation
+    const loaded = await loadSafeUserInternal(payload.sub);
+    if (!loaded) {
       return next(new AppError('Account not found or disabled.', 401));
     }
 
     // Invalidate sessions issued before a password change/reset
-    if (getDataMode() === 'postgresql' && payload.iat) {
-      const dbUser = await prisma.user.findUnique({
-        where: { id: payload.sub },
-        select: { passwordChangedAt: true },
-      });
-      if (dbUser?.passwordChangedAt) {
-        const changedSec = Math.floor(dbUser.passwordChangedAt.getTime() / 1000);
-        if (payload.iat < changedSec) {
-          return next(new AppError('Session invalidated due to password change. Please log in again.', 401));
-        }
+    if (loaded.passwordChangedAt && payload.iat) {
+      const changedSec = Math.floor(loaded.passwordChangedAt.getTime() / 1000);
+      if (payload.iat < changedSec) {
+        return next(new AppError('Session invalidated due to password change. Please log in again.', 401));
       }
     }
 
-    req.user = user;
+    req.user = loaded.user;
     // Sync roleContext from verified DB user (never trust client-sent role header!)
     req.roleContext = {
-      role: user.role,
-      userId: user.id,
+      role: loaded.user.role,
+      userId: loaded.user.id,
       isDemoContext: true,
     };
     return next();

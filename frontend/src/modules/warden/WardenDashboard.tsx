@@ -18,7 +18,9 @@ export function WardenDashboard() {
     return <ErrorState message={extractErrorMessage(error, 'Received unexpected warden dashboard data from server.')} onRetry={refetch} />;
   }
 
-  const { stats, dashboardContent, pendingRequests = [], hostelComplaints = [] } = data;
+  const { stats, dashboardContent } = data;
+  const pendingRequests = Array.isArray(data.pendingRequests) ? data.pendingRequests : [];
+  const hostelComplaints = Array.isArray(data.hostelComplaints) ? data.hostelComplaints : [];
 
   return (
     <div className="space-y-6">

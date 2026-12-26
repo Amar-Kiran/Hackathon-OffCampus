@@ -43,12 +43,13 @@ export function StudentDashboard() {
     student,
     dashboardContent,
     attendance,
-    outpassSummary,
-    complaintSummary,
-    upcomingEvents = [],
-    announcements = [],
-    upcomingExams = [],
   } = data;
+  const outpassSummary = data.outpassSummary || { pending: 0, approved: 0, total: 0, latest: [] };
+  const complaintSummary = data.complaintSummary || { open: 0, resolved: 0, total: 0, latest: [] };
+  const attendanceSubjects = Array.isArray(attendance?.subjects) ? attendance.subjects : [];
+  const upcomingEvents = Array.isArray(data.upcomingEvents) ? data.upcomingEvents : [];
+  const announcements = Array.isArray(data.announcements) ? data.announcements : [];
+  const upcomingExams = Array.isArray(data.upcomingExams) ? data.upcomingExams : [];
 
   return (
     <div className="space-y-6">
@@ -154,7 +155,7 @@ export function StudentDashboard() {
             </Link>
           </div>
           <div className="space-y-4">
-            {attendance.subjects.map((sub: any) => (
+            {attendanceSubjects.map((sub: any) => (
               <div key={sub.subjectId}>
                 <div className="mb-1 flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-800">

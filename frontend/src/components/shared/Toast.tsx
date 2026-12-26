@@ -24,9 +24,17 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const notify = useCallback(
-    (message: string, kind: ToastKind = 'success') => {
+    (message: unknown, kind: ToastKind = 'success') => {
+      const safeMessage =
+        typeof message === 'string'
+          ? message
+          : message && typeof message === 'object' && 'message' in message && typeof (message as { message: unknown }).message === 'string'
+          ? (message as { message: string }).message
+          : message == null
+          ? 'Action completed.'
+          : String(message);
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setItems((prev) => [...prev, { id, kind, message }]);
+      setItems((prev) => [...prev, { id, kind, message: safeMessage }]);
       setTimeout(() => remove(id), 4500);
     },
     [remove]

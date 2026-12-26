@@ -9,9 +9,45 @@ const globalForPrisma = globalThis as unknown as {
   campus360Prisma?: PrismaClient;
 };
 
+/**
+ * Normalizes DATABASE_URL for serverless deployments (Vercel) so a single warm
+ * instance cannot exhaust Supabase pooler connections (`EMAXCONNSESSION` / `P2024`)
+ * or fail with prepared-statement conflicts on Transaction Pooler (port 6543).
+ */
+export function normalizeDatabaseUrlForRuntime(rawUrl: string): string {
+  if (!rawUrl || !rawUrl.trim()) return rawUrl;
+  try {
+    const u = new URL(rawUrl.trim());
+    const isServerless = Boolean(process.env.VERCEL);
+    const isPoolerHost = u.hostname.includes('pooler.supabase.com');
+    const isTransactionPort = u.port === '6543';
+
+    if (isTransactionPort && !u.searchParams.has('pgbouncer')) {
+      u.searchParams.set('pgbouncer', 'true');
+    }
+    if (isServerless && !u.searchParams.has('connection_limit')) {
+      u.searchParams.set('connection_limit', '1');
+    }
+    if ((isPoolerHost || isTransactionPort) && !u.searchParams.has('sslmode')) {
+      u.searchParams.set('sslmode', 'require');
+    }
+    if (isServerless && !u.searchParams.has('pool_timeout')) {
+      u.searchParams.set('pool_timeout', '30');
+    }
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+const runtimeDatabaseUrl = isDatabaseConfigured
+  ? normalizeDatabaseUrlForRuntime(env.DATABASE_URL)
+  : '';
+
 export const prisma =
   globalForPrisma.campus360Prisma ??
   new PrismaClient({
+    ...(runtimeDatabaseUrl ? { datasources: { db: { url: runtimeDatabaseUrl } } } : {}),
     log: env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
     transactionOptions: {
       maxWait: 15_000,

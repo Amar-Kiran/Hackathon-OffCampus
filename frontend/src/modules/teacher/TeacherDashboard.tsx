@@ -22,8 +22,11 @@ export function TeacherDashboard() {
     return <ErrorState message={extractErrorMessage(error, 'Received unexpected faculty dashboard data from server.')} onRetry={refetch} />;
   }
 
-  const { teacher, dashboardContent, stats, recentSessions = [], announcements = [], events = [] } = data;
+  const { teacher, dashboardContent, stats } = data;
   const assignments = Array.isArray(teacher.assignments) ? teacher.assignments : [];
+  const recentSessions = Array.isArray(data.recentSessions) ? data.recentSessions : [];
+  const announcements = Array.isArray(data.announcements) ? data.announcements : [];
+  const events = Array.isArray(data.events) ? data.events : [];
 
   return (
     <div className="space-y-6">

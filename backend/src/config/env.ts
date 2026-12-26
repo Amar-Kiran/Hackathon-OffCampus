@@ -8,6 +8,8 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   FRONTEND_URL: z.string().default('http://localhost:5173'),
   DATABASE_URL: z.string().optional().default(''),
+  // Optional at runtime: only required by Prisma CLI commands (migrate dev, db push, db pull)
+  DIRECT_URL: z.string().optional().default(''),
   SUPABASE_URL: z.string().optional().default(''),
   SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(''),
   SUPABASE_STORAGE_BUCKET: z.string().optional().default('campus360-uploads'),

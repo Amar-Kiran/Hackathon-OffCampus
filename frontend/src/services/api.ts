@@ -57,18 +57,74 @@ export function setDemoApiHeaders(role?: string | null, userId?: string | null) 
   }
 }
 
+function coerceErrorText(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      return rec.message.trim();
+    }
+    if (typeof rec.error === 'string' && rec.error.trim()) {
+      return rec.error.trim();
+    }
+    if (rec.error && typeof rec.error === 'object') {
+      const nested = coerceErrorText(rec.error);
+      if (nested) return nested;
+    }
+    if (typeof rec.code === 'string' && rec.code.trim()) {
+      return rec.code.trim();
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return null;
+}
+
 export function extractErrorMessage(err: unknown, fallback = 'Something went wrong.'): string {
   if (axios.isAxiosError(err)) {
-    const data = err.response?.data as { error?: string; message?: string; details?: Array<{ message: string }> } | undefined;
-    if (data?.details?.length) {
-      return data.details.map((d) => d.message).join(' ');
+    const data = err.response?.data as
+      | { error?: unknown; message?: unknown; details?: Array<{ message?: unknown }> }
+      | string
+      | undefined;
+    if (typeof data === 'string' && data.trim()) {
+      // Avoid dumping raw HTML error pages into the UI
+      if (data.trim().startsWith('<!') || data.toLowerCase().includes('<html')) {
+        const status = err.response?.status;
+        return status
+          ? `Server returned an unexpected HTML response (HTTP ${status}).`
+          : 'Server returned an unexpected HTML response.';
+      }
+      return data.trim();
     }
-    if (data?.error) return data.error;
-    if (data?.message) return data.message;
-    if (err.message) return err.message;
+    if (data && typeof data === 'object') {
+      if (Array.isArray(data.details) && data.details.length > 0) {
+        const joined = data.details
+          .map((d) => coerceErrorText(d?.message ?? d))
+          .filter((s): s is string => Boolean(s))
+          .join(' ');
+        if (joined) return joined;
+      }
+      // Handles both Campus360 `{ error: "..." }` and Vercel `{ error: { code, message } }`
+      const errText = coerceErrorText(data.error);
+      if (errText) return errText;
+      const msgText = coerceErrorText(data.message);
+      if (msgText) return msgText;
+    }
+    if (typeof err.message === 'string' && err.message.trim()) return err.message;
   }
-  if (err instanceof Error) return err.message;
-  return fallback;
+  if (err instanceof Error && typeof err.message === 'string' && err.message.trim()) {
+    return err.message;
+  }
+  return coerceErrorText(err) || fallback;
 }
 
 export async function uploadCampusFile(file: File, folder = 'general') {

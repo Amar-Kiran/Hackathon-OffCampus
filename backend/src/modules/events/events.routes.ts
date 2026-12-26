@@ -65,15 +65,20 @@ router.get(
 
     const events = await prisma.event.findMany({
       where: { ...(status ? { status: status as any } : {}) },
-      include: { registrations: { where: { status: 'REGISTERED' } } },
+      include: {
+        registrations: {
+          where: { status: 'REGISTERED' },
+          select: { userId: true },
+        },
+      },
       orderBy: { eventDate: 'asc' },
     });
     return sendSuccess(
       res,
-      events.map((e) => ({
+      events.map(({ registrations, ...e }) => ({
         ...e,
-        registrationCount: e.registrations.length,
-        isRegistered: userId ? e.registrations.some((r) => r.userId === userId) : false,
+        registrationCount: registrations.length,
+        isRegistered: userId ? registrations.some((r) => r.userId === userId) : false,
       }))
     );
   })

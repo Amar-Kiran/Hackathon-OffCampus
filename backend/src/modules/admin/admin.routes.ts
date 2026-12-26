@@ -151,8 +151,11 @@ router.get(
       totalDepartments,
       allRecords,
       complaints,
+      pendingOutpassCount,
       pendingOutpasses,
+      upcomingEventCount,
       upcomingEvents,
+      totalAnnouncements,
       announcements,
       dashboardContent,
     ] = await Promise.all([
@@ -163,12 +166,22 @@ router.get(
         select: { status: true, source: true, studentProfileId: true },
       }),
       prisma.complaint.findMany({ select: { category: true, status: true } }),
+      prisma.outpassRequest.count({ where: { status: 'PENDING', deletedAt: null } }),
       prisma.outpassRequest.findMany({
         where: { status: 'PENDING', deletedAt: null },
-        include: { studentProfile: { include: { user: true } } },
+        include: {
+          studentProfile: {
+            include: {
+              user: { select: { id: true, fullName: true, email: true, phone: true, role: true, avatarUrl: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
         take: 4,
       }),
+      prisma.event.count({ where: { status: 'PUBLISHED' } }),
       prisma.event.findMany({ where: { status: 'PUBLISHED' }, orderBy: { eventDate: 'asc' }, take: 4 }),
+      prisma.announcement.count(),
       prisma.announcement.findMany({ orderBy: { publishedAt: 'desc' }, take: 4 }),
       prisma.dashboardContent.findUnique({ where: { key: 'main' } }),
     ]);
@@ -215,9 +228,9 @@ router.get(
         totalDepartments,
         overallAttendancePct: allRecords.length > 0 ? Math.round((presentAtt / allRecords.length) * 1000) / 10 : 0,
         pendingComplaints: complaints.filter((c) => !['RESOLVED', 'REJECTED'].includes(c.status)).length,
-        pendingOutpasses: pendingOutpasses.length,
-        upcomingEvents: upcomingEvents.length,
-        totalAnnouncements: announcements.length,
+        pendingOutpasses: pendingOutpassCount,
+        upcomingEvents: upcomingEventCount,
+        totalAnnouncements,
       },
       attendanceBreakdown: [
         { name: 'Regular QR', value: allRecords.filter((r) => r.source === 'REGULAR_QR').length },

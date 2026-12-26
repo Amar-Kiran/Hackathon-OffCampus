@@ -57,7 +57,8 @@ export function LoginPage() {
     setForgotResponse(null);
     try {
       const res = await api.post('/auth/forgot-password', { email: forgotEmail.trim() });
-      setForgotResponse(res.data.message);
+      const msg = res.data?.message;
+      setForgotResponse(typeof msg === 'string' && msg.trim() ? msg : 'Password reset instructions have been sent. Contact your Campus Administrator if you need immediate access.');
     } catch (err) {
       setForgotResponse(extractErrorMessage(err));
     } finally {

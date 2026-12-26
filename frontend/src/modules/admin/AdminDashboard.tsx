@@ -41,14 +41,11 @@ export function AdminDashboard() {
     return <ErrorState message={extractErrorMessage(error, 'Received unexpected admin overview data from server.')} onRetry={refetch} />;
   }
 
-  const {
-    stats,
-    dashboardContent,
-    attendanceBreakdown = [],
-    complaintsByCategory = [],
-    recentAnnouncements = [],
-    lowAttendanceStudents = [],
-  } = data;
+  const { stats, dashboardContent } = data;
+  const attendanceBreakdown = Array.isArray(data.attendanceBreakdown) ? data.attendanceBreakdown : [];
+  const complaintsByCategory = Array.isArray(data.complaintsByCategory) ? data.complaintsByCategory : [];
+  const recentAnnouncements = Array.isArray(data.recentAnnouncements) ? data.recentAnnouncements : [];
+  const lowAttendanceStudents = Array.isArray(data.lowAttendanceStudents) ? data.lowAttendanceStudents : [];
 
   return (
     <div className="space-y-6">

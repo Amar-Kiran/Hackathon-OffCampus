@@ -64,7 +64,7 @@ export function errorHandler(
   const isDbTransient =
     ['P1001', 'P1002', 'P1008', 'P1017', 'P2024', 'P2028'].includes(String(prismaErr?.code || '')) ||
     prismaErr?.name === 'PrismaClientInitializationError' ||
-    /Server has closed the connection|Can't reach database server|ConnectionReset|Timed out fetching a new connection/i.test(errMsg);
+    /Server has closed the connection|Can't reach database server|ConnectionReset|Timed out fetching a new connection|EMAXCONNSESSION|max clients reached|MaxClientsInSessionMode|too many clients/i.test(errMsg);
   if (isDbTransient) {
     console.warn(`[Campus360 DB Transient] ${prismaErr?.code || prismaErr?.name || 'disconnect'}`);
     return res.status(503).json({

@@ -33,7 +33,8 @@ export function SecurityGuardDashboard() {
     return <ErrorState message={extractErrorMessage(error, 'Received unexpected security dashboard data from server.')} onRetry={refetch} />;
   }
 
-  const { guard, dashboardContent, stats, recentActivity = [] } = data;
+  const { guard, dashboardContent, stats } = data;
+  const recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
 
   return (
     <div className="space-y-6">

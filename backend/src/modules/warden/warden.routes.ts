@@ -45,12 +45,21 @@ router.get(
       });
     }
 
+    const safeUserSelect = {
+      id: true,
+      fullName: true,
+      email: true,
+      phone: true,
+      role: true,
+      avatarUrl: true,
+    };
+
     const [outpasses, hostelComplaints, dashboardContent] = await Promise.all([
       prisma.outpassRequest.findMany({
         where: { deletedAt: null },
         include: {
-          studentProfile: { include: { user: true, department: true } },
-          approvals: { include: { approver: true } },
+          studentProfile: { include: { user: { select: safeUserSelect }, department: true } },
+          approvals: { include: { approver: { select: safeUserSelect } } },
         },
         orderBy: { createdAt: 'desc' },
       }),
@@ -58,7 +67,7 @@ router.get(
       prisma.complaint.findMany({
         where: { category: 'HOSTEL' },
         include: {
-          studentProfile: { include: { user: true, department: true } },
+          studentProfile: { include: { user: { select: safeUserSelect }, department: true } },
           updates: { orderBy: { createdAt: 'asc' } },
         },
         orderBy: { submittedAt: 'desc' },

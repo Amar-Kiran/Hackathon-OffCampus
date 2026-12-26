@@ -165,12 +165,7 @@ app.use('/api/admin', (req, res, next) => {
   return requireRoles('ADMIN')(req, res, next);
 }, adminRouter, superAdminRouter);
 app.use('/api/warden', requireRoles('WARDEN', 'ADMIN'), wardenRouter);
-app.use('/api/security-guard', (req, res, next) => {
-  if (req.method === 'GET' && req.path === '/guards') {
-    return requireRoles('SECURITY_GUARD', 'ADMIN')(req, res, next);
-  }
-  return requireRoles('SECURITY_GUARD', 'ADMIN')(req, res, next);
-}, securityGuardRouter);
+app.use('/api/security-guard', requireRoles('SECURITY_GUARD', 'ADMIN'), securityGuardRouter);
 app.use('/api/attendance', attendanceRouter);
 app.use('/api/outpasses', outpassRouter);
 app.use('/api/complaints', complaintsRouter);
