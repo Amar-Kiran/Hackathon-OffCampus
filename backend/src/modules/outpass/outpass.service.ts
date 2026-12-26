@@ -316,7 +316,7 @@ export async function runOverdueMonitor(): Promise<{ newlyFlagged: number; check
 }
 
 export function startOverdueScheduler(intervalMs = 60_000) {
-  if (overdueTimer || process.env.NODE_ENV === 'test') return;
+  if (overdueTimer || process.env.NODE_ENV === 'test' || process.env.VERCEL) return;
   // Delay initial run slightly so DB startup completes cleanly
   setTimeout(() => {
     void runOverdueMonitor();

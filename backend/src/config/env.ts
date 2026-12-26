@@ -16,7 +16,9 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((v) => {
-      if (v === undefined || v === '') return process.env.NODE_ENV !== 'production';
+      if (v === undefined || v === '') {
+        return process.env.NODE_ENV !== 'production' && !process.env.VERCEL;
+      }
       return v.toLowerCase() === 'true';
     }),
 });
@@ -39,7 +41,14 @@ export const isSupabaseStorageConfigured = Boolean(
 );
 
 export function getAllowedOrigins(): string[] {
-  return env.FRONTEND_URL.split(',')
+  const configured = env.FRONTEND_URL.split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  if (process.env.VERCEL_URL) {
+    configured.push(`https://${process.env.VERCEL_URL}`);
+  }
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    configured.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
+  }
+  return Array.from(new Set(configured));
 }

@@ -6,9 +6,12 @@ import { env, isSupabaseStorageConfigured } from './env';
 
 export type StorageMode = 'supabase' | 'local-fallback';
 
-const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+// Resolve upload directory lazily so read-only serverless filesystems (/var/task on Vercel)
+// never crash on module import.
+function getLocalUploadDir(): string {
+  return process.env.VERCEL
+    ? path.resolve('/tmp', 'campus360-uploads')
+    : path.resolve(process.cwd(), 'uploads');
 }
 
 let supabaseClient: SupabaseClient | null = null;
@@ -100,7 +103,11 @@ export async function uploadFile(
   }
 
   // Local fallback for development before Supabase Storage is configured
-  const folderPath = path.join(UPLOAD_DIR, safeFolder);
+  const uploadDir = getLocalUploadDir();
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+  const folderPath = path.join(uploadDir, safeFolder);
   if (!fs.existsSync(folderPath)) {
     fs.mkdirSync(folderPath, { recursive: true });
   }

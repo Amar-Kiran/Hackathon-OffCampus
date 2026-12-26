@@ -105,6 +105,11 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
     'one-warden@gmail.com': 'one.warden@123',
   };
 
+const SKIP_DEMO_CRYPTO_ON_BOOT =
+  Boolean(process.env.VERCEL) ||
+  (process.env.NODE_ENV === 'production' &&
+    (process.env.ENABLE_DEMO_FALLBACK || '').toLowerCase() !== 'true');
+
 class DemoStore {
   departments = clone(demoDepartments);
   classes = clone(demoClasses);
@@ -114,7 +119,10 @@ class DemoStore {
     ...u,
     isActive: true,
     mustChangePassword: false,
-    passwordHash: bcrypt.hashSync(DEMO_CRED_MAP[u.email] || 'Campus@360', 10),
+    // Skip blocking bcrypt work on production/Vercel cold starts (PostgreSQL is authoritative)
+    passwordHash: SKIP_DEMO_CRYPTO_ON_BOOT
+      ? null
+      : bcrypt.hashSync(DEMO_CRED_MAP[u.email] || 'Campus@360', 10),
     passwordChangedAt: null,
     lastLoginAt: null,
   }));
@@ -151,7 +159,7 @@ class DemoStore {
     if (op.id === 'op-2') {
       const rawExit = 'out_demo_0038_exit_token_initial';
       out.exitTokenHash = hashToken(rawExit);
-      out.exitTokenEnc = encryptQrToken(rawExit);
+      out.exitTokenEnc = SKIP_DEMO_CRYPTO_ON_BOOT ? null : encryptQrToken(rawExit);
       out.exitTokenUsedAt = null;
       out.exitVerifiedAt = null;
       out.exitVerifiedById = null;
@@ -170,7 +178,7 @@ class DemoStore {
       out.exitVerifiedAt = op.exitedAt;
       out.exitVerifiedById = 'usr-grd-1';
       out.returnTokenHash = hashToken(rawRet);
-      out.returnTokenEnc = encryptQrToken(rawRet);
+      out.returnTokenEnc = SKIP_DEMO_CRYPTO_ON_BOOT ? null : encryptQrToken(rawRet);
       out.returnTokenUsedAt = null;
       out.returnVerifiedAt = null;
       out.returnVerifiedById = null;
@@ -191,7 +199,7 @@ class DemoStore {
     } else if (op.id === 'op-8') {
       const rawExit = 'out_demo_0029_exit_expired';
       out.exitTokenHash = hashToken(rawExit);
-      out.exitTokenEnc = encryptQrToken(rawExit);
+      out.exitTokenEnc = SKIP_DEMO_CRYPTO_ON_BOOT ? null : encryptQrToken(rawExit);
       out.exitTokenUsedAt = null;
       out.exitVerifiedAt = null;
       out.exitVerifiedById = null;

@@ -4,7 +4,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import { env, getAllowedOrigins } from './config/env';
+import { env, getAllowedOrigins, isDatabaseConfigured } from './config/env';
 import { getDataMode, prisma } from './config/prisma';
 import { getStorageMode, uploadFile } from './config/storage';
 import { demoStore } from './data/demoStore';
@@ -32,6 +32,9 @@ import examsRouter from './modules/exams/exams.routes';
 import campusRouter from './modules/campus/campus.routes';
 
 const app = express();
+
+// Trust Vercel's reverse proxy so express-rate-limit & req.ip see the real client IP
+app.set('trust proxy', 1);
 
 app.use(
   helmet({
@@ -65,12 +68,29 @@ if (env.NODE_ENV !== 'test') {
   app.use(morgan('dev'));
 }
 
-// Serve local upload fallback directory
-app.use('/uploads', express.static(path.resolve(process.cwd(), 'uploads')));
+// Serve local upload fallback directory in non-serverless environments
+if (!process.env.VERCEL) {
+  app.use('/uploads', express.static(path.resolve(process.cwd(), 'uploads')));
+}
 
 // Public health & runtime status endpoint
 app.get('/api/health', (_req, res) => {
-  sendSuccess(res, {
+  const dbMissingInProd = !isDatabaseConfigured && !env.ENABLE_DEMO_FALLBACK;
+  if (dbMissingInProd) {
+    return res.status(503).json({
+      success: false,
+      data: {
+        status: 'misconfigured',
+        service: 'Campus360 API',
+        dataMode: 'unconfigured',
+        database: 'missing-database-url',
+        storage: getStorageMode(),
+        serverTime: new Date().toISOString(),
+      },
+      error: 'DATABASE_URL is required in production. Configure it in Vercel Environment Variables.',
+    });
+  }
+  return sendSuccess(res, {
     status: 'ok',
     service: 'Campus360 API',
     dataMode: getDataMode(),
@@ -79,6 +99,15 @@ app.get('/api/health', (_req, res) => {
     authMode: 'jwt-httponly-cookie (database-backed bcrypt + RBAC)',
     serverTime: new Date().toISOString(),
   });
+});
+
+// Fail loudly on serverless/production if DATABASE_URL was omitted (never silently serve ephemeral demo data)
+app.use('/api', (_req, _res, next) => {
+  if (!isDatabaseConfigured && !env.ENABLE_DEMO_FALLBACK) {
+    next(new AppError('Database is not configured. Set DATABASE_URL in environment variables.', 503));
+    return;
+  }
+  next();
 });
 
 // Public branding endpoint for the Login page (non-sensitive display info only)

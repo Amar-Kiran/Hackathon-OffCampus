@@ -96,7 +96,7 @@ function setSessionCookie(res: any, token: string) {
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
+    secure: env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
     maxAge: SESSION_TTL_MS,
     path: '/',
   });
@@ -168,7 +168,7 @@ router.post('/logout', (_req, res) => {
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
+    secure: env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
     path: '/',
   });
   return sendSuccess(res, null, { message: 'Logged out successfully.' });

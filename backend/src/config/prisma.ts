@@ -5,13 +5,24 @@ export type DataMode = 'postgresql' | 'demo-fallback';
 
 let activeDataMode: DataMode = isDatabaseConfigured ? 'postgresql' : 'demo-fallback';
 
-export const prisma = new PrismaClient({
-  log: env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
-  transactionOptions: {
-    maxWait: 15_000,
-    timeout: 25_000,
-  },
-});
+const globalForPrisma = globalThis as unknown as {
+  campus360Prisma?: PrismaClient;
+};
+
+export const prisma =
+  globalForPrisma.campus360Prisma ??
+  new PrismaClient({
+    log: env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
+    transactionOptions: {
+      maxWait: 15_000,
+      timeout: 25_000,
+    },
+  });
+
+// Reuse a single PrismaClient across warm Vercel serverless invocations & dev reloads
+if (!globalForPrisma.campus360Prisma) {
+  globalForPrisma.campus360Prisma = prisma;
+}
 
 export function getDataMode(): DataMode {
   return activeDataMode;
