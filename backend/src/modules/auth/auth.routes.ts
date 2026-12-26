@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Request, Response, Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { env } from '../../config/env';
@@ -92,7 +92,7 @@ async function recordAccountAudit(
   }
 }
 
-function setSessionCookie(res: any, token: string) {
+function setSessionCookie(res: Response, token: string) {
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
@@ -164,7 +164,7 @@ router.post(
 );
 
 // POST /api/auth/logout
-router.post('/logout', (_req, res) => {
+router.post('/logout', (_req: Request, res: Response) => {
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     sameSite: 'lax',
