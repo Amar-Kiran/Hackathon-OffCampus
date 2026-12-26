@@ -21,11 +21,11 @@ export function generateCode(prefix: string): string {
 }
 
 export function computeGrade(percentage: number): string {
-  if (percentage >= 90) return 'O';
-  if (percentage >= 80) return 'A+';
-  if (percentage >= 70) return 'A';
-  if (percentage >= 60) return 'B+';
-  if (percentage >= 50) return 'B';
-  if (percentage >= 40) return 'C';
+  if (percentage >= 90) return 'Ex';
+  if (percentage >= 80) return 'A';
+  if (percentage >= 70) return 'B';
+  if (percentage >= 60) return 'C';
+  if (percentage >= 50) return 'D';
+  if (percentage >= 40) return 'E';
   return 'F';
 }

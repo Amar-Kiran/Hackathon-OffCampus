@@ -1137,7 +1137,6 @@ router.put(
     if (marksObtained > maxMarks) {
       throw new AppError(`Marks obtained (${marksObtained}) cannot exceed maximum marks (${maxMarks}).`, 400);
     }
-    const grade = computeGrade((marksObtained / maxMarks) * 100);
     if (getDataMode() === 'demo-fallback') {
       const m = demoStore.marks.find((x) => x.id === id);
       if (!m) throw new NotFoundError('Marks record not found.');
@@ -1152,7 +1151,7 @@ router.put(
       });
       m.marksObtained = marksObtained;
       m.maxMarks = maxMarks;
-      m.grade = grade;
+      m.grade = null;
       m.remarks = reason;
       return sendSuccess(res, m, { message: 'Marks updated and audit log recorded.' });
     }
@@ -1162,7 +1161,7 @@ router.put(
       await tx.marksAuditLog.create({
         data: { marksRecordId: id, actorUserId: req.user?.id || null, previousMarks: existing.marksObtained, newMarks: marksObtained, reason },
       });
-      return tx.marksRecord.update({ where: { id }, data: { marksObtained, maxMarks, grade, remarks: reason } });
+      return tx.marksRecord.update({ where: { id }, data: { marksObtained, maxMarks, grade: null, remarks: reason } });
     });
     return sendSuccess(res, updated, { message: 'Marks updated and audit log recorded.' });
   })

@@ -5,7 +5,7 @@ import { demoStore } from '../../data/demoStore';
 import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
-import { computeGrade, sendSuccess } from '../../utils/apiResponse';
+import { sendSuccess } from '../../utils/apiResponse';
 import { AppError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { createNotificationsForUsers } from '../notifications/notifications.service';
 
@@ -153,7 +153,6 @@ router.post(
       }
 
       const saved = normalizedEntries.map((e: any) => {
-        const grade = computeGrade((e.marksObtained / e.maxMarks) * 100);
         const existing = demoStore.marks.find(
           (m) =>
             m.examinationId === examinationId &&
@@ -163,7 +162,7 @@ router.post(
         if (existing) {
           existing.marksObtained = e.marksObtained;
           existing.maxMarks = e.maxMarks;
-          existing.grade = grade;
+          existing.grade = null;
           existing.remarks = e.remarks ?? existing.remarks;
           existing.updatedById = teacherProfileId || existing.updatedById;
           return existing;
@@ -176,7 +175,7 @@ router.post(
           updatedById: teacherProfileId || null,
           marksObtained: e.marksObtained,
           maxMarks: e.maxMarks,
-          grade,
+          grade: null,
           remarks: e.remarks || '',
         };
         demoStore.marks.push(created);
@@ -206,7 +205,6 @@ router.post(
 
     const saved = await prisma.$transaction(
       normalizedEntries.map((e: any) => {
-        const grade = computeGrade((e.marksObtained / e.maxMarks) * 100);
         return prisma.marksRecord.upsert({
           where: {
             examinationId_subjectId_studentProfileId: {
@@ -218,7 +216,7 @@ router.post(
           update: {
             marksObtained: e.marksObtained,
             maxMarks: e.maxMarks,
-            grade,
+            grade: null,
             remarks: e.remarks || null,
             updatedById: teacherProfileId || null,
           },
@@ -228,7 +226,7 @@ router.post(
             studentProfileId: e.studentProfileId,
             marksObtained: e.marksObtained,
             maxMarks: e.maxMarks,
-            grade,
+            grade: null,
             remarks: e.remarks || null,
             updatedById: teacherProfileId || null,
           },

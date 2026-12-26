@@ -1,3 +1,4 @@
+import { demoCampusPathways } from './campusVerifiedData';
 import {
   demoAnnouncements,
   demoAttendanceAudits,
@@ -217,6 +218,7 @@ class DemoStore {
   }));
   campusBuildings: Array<any> = clone(demoCampusBuildings);
   campusLocations: Array<any> = clone(demoCampusLocations);
+  campusPathways: Array<any> = clone(demoCampusPathways);
   campusServices: Array<any> = clone(demoCampusServices);
   directory: Array<any> = clone(demoDirectory);
   lostFound: Array<any> = clone(demoLostFound);

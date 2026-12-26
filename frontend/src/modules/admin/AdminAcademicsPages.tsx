@@ -694,7 +694,7 @@ export function AdminMarksPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 text-slate-500">
-              <tr><th className="py-2 pr-3 font-semibold">Student</th><th className="py-2 pr-3 font-semibold">Subject</th><th className="py-2 pr-3 font-semibold">Exam</th><th className="py-2 pr-3 font-semibold">Score</th><th className="py-2 pr-3 font-semibold">Grade</th><th className="py-2 text-right font-semibold">Edit</th></tr>
+              <tr><th className="py-2 pr-3 font-semibold">Student</th><th className="py-2 pr-3 font-semibold">Subject</th><th className="py-2 pr-3 font-semibold">Exam</th><th className="py-2 pr-3 font-semibold">Score</th><th className="py-2 text-right font-semibold">Edit</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {(marksQ.data || []).map((m: any) => (
@@ -703,7 +703,6 @@ export function AdminMarksPage() {
                   <td className="py-2.5 pr-3">{m.subject?.code}</td>
                   <td className="py-2.5 pr-3">{m.examination?.name}</td>
                   <td className="py-2.5 pr-3 font-bold">{m.marksObtained} / {m.maxMarks}</td>
-                  <td className="py-2.5 pr-3"><span className="rounded bg-emerald-50 px-2 py-0.5 font-bold text-emerald-700">{m.grade}</span></td>
                   <td className="py-2.5 text-right">
                     <Button
                       size="sm"

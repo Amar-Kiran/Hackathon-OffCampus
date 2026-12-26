@@ -933,11 +933,23 @@ model CampusLocation {
   facilities  String[]
   latitude    Float
   longitude   Float
+  entranceLat Float?
+  entranceLng Float?
+  isVerified  Boolean  @default(true)
   routeHint   String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([category])
+}
+
+model CampusPathway {
+  id         String   @id @default(cuid())
+  name       String
+  points     Json
+  isVerified Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 }
 
 model CampusService {

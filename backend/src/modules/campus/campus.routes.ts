@@ -6,7 +6,8 @@ import { requireRoles } from '../../middleware/auth';
 import { asyncHandler } from '../../middleware/errorHandler';
 import { validateBody } from '../../middleware/validate';
 import { sendSuccess } from '../../utils/apiResponse';
-import { NotFoundError } from '../../utils/errors';
+import { AppError, NotFoundError } from '../../utils/errors';
+import { CAMPUS_BOUNDARY_POLYGON, CAMPUS_BOUNDS, isPointInsideCampus } from '../../data/campusVerifiedData';
 
 const router = Router();
 
@@ -14,13 +15,22 @@ const locationSchema = z.object({
   name: z.string().min(2).max(160),
   category: z.string().min(2).max(60),
   building: z.string().min(2).max(120),
-  floor: z.string().max(60).optional(),
+  floor: z.string().max(60).optional().nullable(),
   description: z.string().min(4).max(600),
-  landmarks: z.string().max(250).optional(),
+  landmarks: z.string().max(250).optional().nullable(),
   facilities: z.array(z.string()).default([]),
   latitude: z.coerce.number(),
   longitude: z.coerce.number(),
-  routeHint: z.string().max(400).optional(),
+  entranceLat: z.coerce.number().optional().nullable(),
+  entranceLng: z.coerce.number().optional().nullable(),
+  isVerified: z.boolean().optional().default(true),
+  routeHint: z.string().max(400).optional().nullable(),
+});
+
+const pathwaySchema = z.object({
+  name: z.string().min(2).max(160),
+  points: z.array(z.tuple([z.coerce.number(), z.coerce.number()])).min(2),
+  isVerified: z.boolean().optional().default(true),
 });
 
 const directorySchema = z.object({
@@ -75,6 +85,81 @@ const emergencySchema = z.object({
   description: z.string().max(400).optional(),
 });
 
+// Campus Boundary & Pathways
+router.get(
+  '/boundary',
+  asyncHandler(async (_req, res) => {
+    return sendSuccess(res, {
+      bounds: CAMPUS_BOUNDS,
+      polygon: CAMPUS_BOUNDARY_POLYGON,
+    });
+  })
+);
+
+router.get(
+  '/pathways',
+  asyncHandler(async (_req, res) => {
+    if (getDataMode() === 'demo-fallback') return sendSuccess(res, demoStore.campusPathways);
+    return sendSuccess(res, await (prisma as any).campusPathway.findMany({ orderBy: { name: 'asc' } }));
+  })
+);
+
+router.post(
+  '/pathways',
+  requireRoles('ADMIN'),
+  validateBody(pathwaySchema),
+  asyncHandler(async (req, res) => {
+    const outOfBounds = req.body.points.some(([lat, lng]: [number, number]) => !isPointInsideCampus(lat, lng));
+    if (outOfBounds) {
+      throw new AppError('All pathway points must lie inside the official IIIT RGUKT RK Valley campus boundary.', 400);
+    }
+    if (getDataMode() === 'demo-fallback') {
+      const pw = { id: demoStore.makeId('path'), ...req.body };
+      demoStore.campusPathways.push(pw);
+      return sendSuccess(res, pw, { statusCode: 201, message: 'Pedestrian pathway added.' });
+    }
+    const pw = await (prisma as any).campusPathway.create({ data: req.body });
+    return sendSuccess(res, pw, { statusCode: 201, message: 'Pedestrian pathway added.' });
+  })
+);
+
+router.put(
+  '/pathways/:id',
+  requireRoles('ADMIN'),
+  validateBody(pathwaySchema.partial()),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (req.body.points) {
+      const outOfBounds = req.body.points.some(([lat, lng]: [number, number]) => !isPointInsideCampus(lat, lng));
+      if (outOfBounds) {
+        throw new AppError('All pathway points must lie inside the official IIIT RGUKT RK Valley campus boundary.', 400);
+      }
+    }
+    if (getDataMode() === 'demo-fallback') {
+      const pw = demoStore.campusPathways.find((p) => p.id === id);
+      if (!pw) throw new NotFoundError('Pathway not found.');
+      Object.assign(pw, req.body);
+      return sendSuccess(res, pw, { message: 'Pedestrian pathway updated.' });
+    }
+    const pw = await (prisma as any).campusPathway.update({ where: { id }, data: req.body });
+    return sendSuccess(res, pw, { message: 'Pedestrian pathway updated.' });
+  })
+);
+
+router.delete(
+  '/pathways/:id',
+  requireRoles('ADMIN'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      demoStore.campusPathways = demoStore.campusPathways.filter((p) => p.id !== id);
+      return sendSuccess(res, { id }, { message: 'Pathway deleted.' });
+    }
+    await (prisma as any).campusPathway.delete({ where: { id } });
+    return sendSuccess(res, { id }, { message: 'Pathway deleted.' });
+  })
+);
+
 // Buildings & Locations
 router.get(
   '/buildings',
@@ -127,6 +212,9 @@ router.post(
   requireRoles('ADMIN'),
   validateBody(locationSchema),
   asyncHandler(async (req, res) => {
+    if (!isPointInsideCampus(req.body.latitude, req.body.longitude)) {
+      throw new AppError('Location coordinates must be inside the official IIIT RGUKT RK Valley campus boundary.', 400);
+    }
     if (getDataMode() === 'demo-fallback') {
       const loc = { id: demoStore.makeId('loc'), buildingId: null, ...req.body };
       demoStore.campusLocations.push(loc);
@@ -134,6 +222,45 @@ router.post(
     }
     const loc = await prisma.campusLocation.create({ data: req.body });
     return sendSuccess(res, loc, { statusCode: 201, message: 'Campus location added.' });
+  })
+);
+
+router.put(
+  '/locations/:id',
+  requireRoles('ADMIN'),
+  validateBody(locationSchema.partial()),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (req.body.latitude !== undefined && req.body.longitude !== undefined) {
+      if (!isPointInsideCampus(req.body.latitude, req.body.longitude)) {
+        throw new AppError('Updated coordinates must lie inside the official IIIT RGUKT RK Valley campus boundary.', 400);
+      }
+    }
+    if (getDataMode() === 'demo-fallback') {
+      const loc = demoStore.campusLocations.find((l) => l.id === id);
+      if (!loc) throw new NotFoundError('Campus location not found.');
+      Object.assign(loc, req.body);
+      return sendSuccess(res, loc, { message: 'Campus location updated.' });
+    }
+    const loc = await prisma.campusLocation.update({ where: { id }, data: req.body });
+    return sendSuccess(res, loc, { message: 'Campus location updated.' });
+  })
+);
+
+router.patch(
+  '/locations/:id/verify',
+  requireRoles('ADMIN'),
+  validateBody(z.object({ isVerified: z.boolean() })),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (getDataMode() === 'demo-fallback') {
+      const loc = demoStore.campusLocations.find((l) => l.id === id);
+      if (!loc) throw new NotFoundError('Campus location not found.');
+      loc.isVerified = req.body.isVerified;
+      return sendSuccess(res, loc, { message: req.body.isVerified ? 'Location verified & approved.' : 'Location marked unverified.' });
+    }
+    const loc = await (prisma.campusLocation as any).update({ where: { id }, data: { isVerified: req.body.isVerified } });
+    return sendSuccess(res, loc, { message: req.body.isVerified ? 'Location verified & approved.' : 'Location marked unverified.' });
   })
 );
 
